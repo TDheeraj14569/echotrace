@@ -61,12 +61,12 @@ export function detectExtensionLanguage(filename: string, headerLang: 'c' | 'cpp
 }
 
 export const CLUSTER_PALETTE = [
-  '#3d8b63',
-  '#4e86a8',
-  '#c4873e',
-  '#c76363',
-  '#689b8d',
-  '#9c8952',
-  '#56789c',
-  '#a87456',
+  '#58a6ff',
+  '#8b5cf6',
+  '#3fb950',
+  '#f78166',
+  '#39c5cf',
+  '#d29922',
+  '#bc8cff',
+  '#ff7b72',
 ];

@@ -126,25 +126,25 @@ export function RelationshipGraph({
             style: {
               label: 'data(label)',
               'background-color': 'data(clusterColor)',
-              color: '#eceae4',
+              color: '#ededed',
               'font-size': '11px',
               'text-valign': 'bottom',
               'text-margin-y': 5,
               width: 24,
               height: 24,
               'border-width': 2,
-              'border-color': '#181b1f',
+              'border-color': '#111111',
             },
           },
           {
             selector: 'edge',
             style: {
               width: 'data(width)',
-              'line-color': '#64707d',
+              'line-color': '#52525b',
               'curve-style': 'bezier',
               label: 'data(label)',
               'font-size': '9px',
-              color: '#9aa2ad',
+              color: '#a1a1aa',
             },
           },
           {
@@ -152,7 +152,7 @@ export function RelationshipGraph({
             style: {
               'border-color': '#ffffff',
               'border-width': 3,
-              'line-color': '#4ca375',
+              'line-color': '#58a6ff',
             },
           },
         ],

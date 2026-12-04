@@ -69,7 +69,7 @@ EchoTrace separates deterministic analysis from orchestration and presentation a
 
 ## 3. Frontend Architecture (`web/frontend/`)
 
-- **Design System (`src/styles/theme.css`):** High-contrast graphite dark mode (`#111315`) and warm off-white light mode (`#f6f4ef`) with muted forest-green accents (`#3d8b63`), monospace tabular numerals, and zero external font requests.
+- **Design System (`src/styles/theme.css`):** Deep OLED dark mode (`#0a0a0a` canvas, `#111111` cards, `#58a6ff` azure & `#8b5cf6` violet accents) and crisp light mode (`#f8fafc` / `#ffffff`), monospace tabular numerals, and zero external font requests.
 - **UTF-8 Byte-Offset Accuracy (`src/utils/utf8.ts`):** Converts C++ engine UTF-8 byte offsets (`[offset, offset + length)`) cleanly into JavaScript UTF-16 code unit indices (`buildByteToUtf16Table`), guaranteeing zero highlight drift across UTF-8 BOM headers, multi-byte diacritics, CJK text, and 4-byte emoji surrogate pairs.
 - **Core Views:**
   - `WorkspacePage`: drag-and-drop / folder upload for submissions and starter baseline templates plus full engine parameters.
