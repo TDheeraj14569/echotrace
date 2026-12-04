@@ -1,96 +1,414 @@
-import { useEffect, useState } from 'react';
-import { FileMatch } from '../types';
-import { getFileContent } from '../api';
-import './SourceCompare.css';
+import { ArrowLeft, ChevronLeft, ChevronRight, FileWarning } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { getFileContent } from '../api/client';
+import type {
+  FileContentResponse,
+  FunctionMatch,
+  JobFileSummary,
+  MatchPair,
+} from '../types/api';
+import {
+  formatPct,
+  similarityBadgeClass,
+  similaritySeverityClass,
+} from '../utils/format';
+import { buildHighlightedLines } from '../utils/utf8';
 
 interface SourceCompareProps {
-  match: FileMatch;
   jobId: string;
+  match: MatchPair;
+  files: JobFileSummary[];
+  functionMatches: FunctionMatch[];
+  onBack: () => void;
 }
 
-export default function SourceCompare({ match, jobId }: SourceCompareProps) {
-  const [code1, setCode1] = useState<string>('Loading...');
-  const [code2, setCode2] = useState<string>('Loading...');
+export function SourceCompare({
+  jobId,
+  match,
+  files,
+  functionMatches,
+  onBack,
+}: SourceCompareProps) {
+  const [lhsContent, setLhsContent] = useState<FileContentResponse | null>(null);
+  const [rhsContent, setRhsContent] = useState<FileContentResponse | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [activeRegion, setActiveRegion] = useState(0);
+
+  const lhsPaneRef = useRef<HTMLDivElement | null>(null);
+  const rhsPaneRef = useRef<HTMLDivElement | null>(null);
+
+  const lhsMeta = useMemo(
+    () =>
+      files.find((f) => f.fileId === match.lhsFileId || f.displayPath === match.file_a) || null,
+    [files, match]
+  );
+  const rhsMeta = useMemo(
+    () =>
+      files.find((f) => f.fileId === match.rhsFileId || f.displayPath === match.file_b) || null,
+    [files, match]
+  );
+
+  const lhsId = match.lhsFileId || lhsMeta?.fileId || '';
+  const rhsId = match.rhsFileId || rhsMeta?.fileId || '';
 
   useEffect(() => {
-    let mounted = true;
-    
-    async function fetchCodes() {
-      try {
-        setCode1('Loading...');
-        setCode2('Loading...');
-        const [text1, text2] = await Promise.all([
-          getFileContent(jobId, match.file_a),
-          getFileContent(jobId, match.file_b)
-        ]);
-        if (mounted) {
-          setCode1(text1);
-          setCode2(text2);
-        }
-      } catch (err) {
-        if (mounted) {
-          setCode1('Failed to load source code.');
-          setCode2('Failed to load source code.');
-        }
+    setActiveRegion(0);
+    if (!lhsId || !rhsId) {
+      setError('Missing collision-safe file identifiers for side-by-side fetch.');
+      setLoading(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    setLoading(true);
+    setError(null);
+
+    Promise.all([
+      getFileContent(jobId, lhsId, controller.signal),
+      getFileContent(jobId, rhsId, controller.signal),
+    ])
+      .then(([left, right]) => {
+        setLhsContent(left);
+        setRhsContent(right);
+        setLoading(false);
+      })
+      .catch((err) => {
+        if ((err as Error).name === 'AbortError') return;
+        setError(err instanceof Error ? err.message : 'Failed to load source files');
+        setLoading(false);
+      });
+
+    return () => controller.abort();
+  }, [jobId, lhsId, rhsId]);
+
+  const regions = match.fragments || [];
+
+  useEffect(() => {
+    const scrollActive = (container: HTMLDivElement | null) => {
+      if (!container) return;
+      const target = container.querySelector('[data-active-region="true"]');
+      if (target && typeof target.scrollIntoView === 'function') {
+        target.scrollIntoView({ block: 'center', behavior: 'smooth' });
       }
-    }
+    };
+    scrollActive(lhsPaneRef.current);
+    scrollActive(rhsPaneRef.current);
+  }, [activeRegion, lhsContent, rhsContent]);
 
-    if (match && jobId) {
-      fetchCodes();
-    }
+  const lhsLines = useMemo(() => {
+    if (!lhsContent) return [];
+    const spans = regions.map((r, idx) => ({
+      offset: r.a_offset,
+      length: r.a_length,
+      regionIndex: idx,
+    }));
+    return buildHighlightedLines(lhsContent.content, spans, regions.length > 0 ? activeRegion : null);
+  }, [lhsContent, regions, activeRegion]);
 
-    return () => { mounted = false; };
-  }, [match, jobId]);
+  const rhsLines = useMemo(() => {
+    if (!rhsContent) return [];
+    const spans = regions.map((r, idx) => ({
+      offset: r.b_offset,
+      length: r.b_length,
+      regionIndex: idx,
+    }));
+    return buildHighlightedLines(rhsContent.content, spans, regions.length > 0 ? activeRegion : null);
+  }, [rhsContent, regions, activeRegion]);
 
-  const renderHighlighted = (text: string, isFileA: boolean) => {
-    if (!match.fragments || match.fragments.length === 0 || text.startsWith('Loading') || text.startsWith('Failed')) {
-      return text;
-    }
+  const pairFunctions = useMemo(() => {
+    return functionMatches.filter(
+      (fm) =>
+        (fm.file_a === match.file_a && fm.file_b === match.file_b) ||
+        (fm.file_a === match.file_b && fm.file_b === match.file_a)
+    );
+  }, [functionMatches, match]);
 
-    const highlighted = new Array(text.length).fill(false);
-    match.fragments.forEach(f => {
-      const offset = isFileA ? f.a_offset : f.b_offset;
-      const length = isFileA ? f.a_length : f.b_length;
-      if (typeof offset === 'number' && typeof length === 'number') {
-        for (let i = offset; i < offset + length && i < text.length; i++) {
-          highlighted[i] = true;
-        }
-      }
-    });
-
-    const elements: React.ReactNode[] = [];
-    if (text.length === 0) return elements;
-
-    let currentIsHighlighted = highlighted[0];
-    let currentStart = 0;
-
-    for (let i = 1; i <= text.length; i++) {
-      if (i === text.length || highlighted[i] !== currentIsHighlighted) {
-        const substring = text.substring(currentStart, i);
-        if (currentIsHighlighted) {
-          elements.push(<mark key={currentStart} className="match-highlight">{substring}</mark>);
-        } else {
-          elements.push(<span key={currentStart}>{substring}</span>);
-        }
-        if (i < text.length) {
-          currentIsHighlighted = highlighted[i];
-          currentStart = i;
-        }
-      }
-    }
-    return elements;
-  };
+  const currentRegion = regions[activeRegion] || null;
 
   return (
-    <div className="source-compare">
-      <div className="source-pane">
-        <h4>{match.file_a}</h4>
-        <pre><code>{renderHighlighted(code1, true)}</code></pre>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+      <div className="panel">
+        <div
+          style={{
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'flex-start',
+            gap: '12px',
+            flexWrap: 'wrap',
+          }}
+        >
+          <div>
+            <button type="button" className="btn btn-sm" onClick={onBack}>
+              <ArrowLeft size={14} />
+              <span>Back to Results</span>
+            </button>
+            <h2 style={{ margin: '10px 0 4px', fontSize: '1.15rem' }}>
+              <span className="mono">{match.file_a}</span>
+              <span style={{ color: 'var(--text-muted)', margin: '0 8px' }}>↔</span>
+              <span className="mono">{match.file_b}</span>
+            </h2>
+            <p className="section-subtitle">{match.explanation}</p>
+          </div>
+
+          <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+            <span className={`badge ${similarityBadgeClass(match.similarity)}`}>
+              {match.clone_type}
+            </span>
+            <span className="badge">{match.language}</span>
+            <span className="badge">{match.evidence_status}</span>
+          </div>
+        </div>
+
+        <div className="grid-cards" style={{ marginTop: '14px' }}>
+          <div className="stat-card">
+            <div className="stat-label">Primary Similarity</div>
+            <div className={`stat-value ${similaritySeverityClass(match.similarity)}`}>
+              {formatPct(match.similarity)}
+            </div>
+          </div>
+          <div className="stat-card">
+            <div className="stat-label">Token / AST</div>
+            <div className="stat-value num" style={{ fontSize: '1.1rem' }}>
+              {formatPct(match.token_similarity, 1)} / {formatPct(match.ast_similarity, 1)}
+            </div>
+            <div className="stat-note">IDF weighted: {formatPct(match.weighted_similarity, 1)}</div>
+          </div>
+          <div className="stat-card">
+            <div className="stat-label">Directional Coverage</div>
+            <div className="stat-value num" style={{ fontSize: '1.1rem' }}>
+              {formatPct(match.coverage_a, 1)} / {formatPct(match.coverage_b, 1)}
+            </div>
+            <div className="stat-note">
+              Matched tokens: {match.matched_tokens_a} / {match.matched_tokens_b}
+            </div>
+          </div>
+          <div className="stat-card">
+            <div className="stat-label">Shared Fingerprints</div>
+            <div className="stat-value num" style={{ fontSize: '1.1rem' }}>
+              {match.shared_fingerprints}
+            </div>
+            <div className="stat-note">
+              {match.region_count} region(s) · max {match.longest_region_tokens} tok
+            </div>
+          </div>
+        </div>
       </div>
-      <div className="source-pane">
-        <h4>{match.file_b}</h4>
-        <pre><code>{renderHighlighted(code2, false)}</code></pre>
-      </div>
+
+      {regions.length > 0 && (
+        <div className="panel" style={{ padding: '12px 16px' }}>
+          <div
+            style={{
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              gap: '12px',
+              flexWrap: 'wrap',
+            }}
+          >
+            <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+              <strong style={{ fontSize: '0.88rem' }}>
+                Matched Regions ({activeRegion + 1} of {regions.length})
+              </strong>
+              {currentRegion && (
+                <span className="badge badge-accent">
+                  A L{currentRegion.a_start_line}-{currentRegion.a_end_line} ↔ B L
+                  {currentRegion.b_start_line}-{currentRegion.b_end_line} ·{' '}
+                  {currentRegion.matched_tokens} tokens ·{' '}
+                  {currentRegion.exact_lexical_match ? 'Exact lexical' : 'Structural/Renamed'}
+                </span>
+              )}
+            </div>
+
+            <div style={{ display: 'flex', gap: '6px' }}>
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={activeRegion <= 0}
+                onClick={() => setActiveRegion((r) => Math.max(0, r - 1))}
+              >
+                <ChevronLeft size={14} />
+                <span>Prev Region</span>
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={activeRegion + 1 >= regions.length}
+                onClick={() => setActiveRegion((r) => Math.min(regions.length - 1, r + 1))}
+              >
+                <span>Next Region</span>
+                <ChevronRight size={14} />
+              </button>
+            </div>
+          </div>
+
+          <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginTop: '10px' }}>
+            {regions.map((r, idx) => (
+              <button
+                key={`${r.a_offset}-${r.b_offset}-${idx}`}
+                type="button"
+                className={`btn btn-sm ${idx === activeRegion ? 'btn-primary' : ''}`}
+                onClick={() => setActiveRegion(idx)}
+              >
+                #{idx + 1}: L{r.a_start_line}-{r.a_end_line} ↔ L{r.b_start_line}-{r.b_end_line}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {error && <div className="alert alert-error">{error}</div>}
+      {loading && <div className="panel">Loading source files for comparison...</div>}
+
+      {!loading && lhsContent && rhsContent && (
+        <div className="compare-grid">
+          <div className="code-pane">
+            <div className="code-pane-head">
+              <strong className="mono">{lhsContent.displayPath}</strong>
+              <span className="badge">
+                {lhsContent.language} · {lhsContent.parseStatus || 'parsed'}
+              </span>
+            </div>
+            {lhsContent.diagnostics.length > 0 && (
+              <div
+                style={{
+                  padding: '6px 12px',
+                  fontSize: '0.78rem',
+                  background: 'var(--sim-mid-bg)',
+                  borderBottom: '1px solid var(--border)',
+                }}
+              >
+                <FileWarning size={13} style={{ verticalAlign: 'text-bottom', marginRight: '5px' }} />
+                {lhsContent.diagnostics.length} parse diagnostic(s) (first at L
+                {lhsContent.diagnostics[0].line}:{lhsContent.diagnostics[0].column})
+              </div>
+            )}
+            <div className="code-scroll" ref={lhsPaneRef} data-testid="compare-pane-left">
+              {lhsLines.map((line) => (
+                <div
+                  key={line.lineNumber}
+                  className={`code-line ${line.hasHighlight ? 'has-hl' : ''} ${
+                    line.hasActiveHighlight ? 'has-active-hl' : ''
+                  }`}
+                >
+                  <span className="code-ln">{line.lineNumber}</span>
+                  <span className="code-text">
+                    {line.segments.map((seg, sIdx) =>
+                      seg.highlighted ? (
+                        <mark
+                          key={sIdx}
+                          className={`code-hl ${seg.active ? 'active' : ''}`}
+                          data-active-region={seg.active ? 'true' : undefined}
+                        >
+                          {seg.text}
+                        </mark>
+                      ) : (
+                        <span key={sIdx}>{seg.text}</span>
+                      )
+                    )}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="code-pane">
+            <div className="code-pane-head">
+              <strong className="mono">{rhsContent.displayPath}</strong>
+              <span className="badge">
+                {rhsContent.language} · {rhsContent.parseStatus || 'parsed'}
+              </span>
+            </div>
+            {rhsContent.diagnostics.length > 0 && (
+              <div
+                style={{
+                  padding: '6px 12px',
+                  fontSize: '0.78rem',
+                  background: 'var(--sim-mid-bg)',
+                  borderBottom: '1px solid var(--border)',
+                }}
+              >
+                <FileWarning size={13} style={{ verticalAlign: 'text-bottom', marginRight: '5px' }} />
+                {rhsContent.diagnostics.length} parse diagnostic(s) (first at L
+                {rhsContent.diagnostics[0].line}:{rhsContent.diagnostics[0].column})
+              </div>
+            )}
+            <div className="code-scroll" ref={rhsPaneRef} data-testid="compare-pane-right">
+              {rhsLines.map((line) => (
+                <div
+                  key={line.lineNumber}
+                  className={`code-line ${line.hasHighlight ? 'has-hl' : ''} ${
+                    line.hasActiveHighlight ? 'has-active-hl' : ''
+                  }`}
+                >
+                  <span className="code-ln">{line.lineNumber}</span>
+                  <span className="code-text">
+                    {line.segments.map((seg, sIdx) =>
+                      seg.highlighted ? (
+                        <mark
+                          key={sIdx}
+                          className={`code-hl ${seg.active ? 'active' : ''}`}
+                          data-active-region={seg.active ? 'true' : undefined}
+                        >
+                          {seg.text}
+                        </mark>
+                      ) : (
+                        <span key={sIdx}>{seg.text}</span>
+                      )
+                    )}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {pairFunctions.length > 0 && (
+        <div className="panel">
+          <h3 style={{ margin: '0 0 10px', fontSize: '0.96rem' }}>
+            Matched Functions ({pairFunctions.length})
+          </h3>
+          <div className="table-wrap">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Function A</th>
+                  <th>Lines</th>
+                  <th>Function B</th>
+                  <th>Lines</th>
+                  <th>Token %</th>
+                  <th>AST %</th>
+                  <th>Hybrid %</th>
+                  <th>Type</th>
+                </tr>
+              </thead>
+              <tbody>
+                {pairFunctions.map((fm, idx) => (
+                  <tr key={`${fm.func_a}-${fm.func_b}-${idx}`}>
+                    <td className="mono">{fm.func_a}</td>
+                    <td className="num">
+                      L{fm.lhs_start_line}-{fm.lhs_end_line}
+                    </td>
+                    <td className="mono">{fm.func_b}</td>
+                    <td className="num">
+                      L{fm.rhs_start_line}-{fm.rhs_end_line}
+                    </td>
+                    <td className="num">{formatPct(fm.token_similarity)}</td>
+                    <td className="num">{formatPct(fm.ast_similarity)}</td>
+                    <td className={`num ${similaritySeverityClass(fm.hybrid_similarity)}`}>
+                      {formatPct(fm.hybrid_similarity)}
+                    </td>
+                    <td>
+                      <span className="badge">{fm.clone_type}</span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

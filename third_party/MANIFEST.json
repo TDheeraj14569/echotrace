@@ -1,0 +1,74 @@
+﻿[
+    {
+        "name":  "tree-sitter",
+        "repository":  "https://github.com/tree-sitter/tree-sitter",
+        "version":  "v0.27.2",
+        "commit":  "3fb7be49145acfb07e33b61ed5689e2b6771b2e9",
+        "tarball_url":  "https://github.com/tree-sitter/tree-sitter/archive/3fb7be49145acfb07e33b61ed5689e2b6771b2e9.tar.gz",
+        "tarball_sha256":  "fc5fd4dbca1149231c8a9d87a39fbb9ead00cb21bbfc60778b1c8d727f732945",
+        "license":  "MIT"
+    },
+    {
+        "name":  "tree-sitter-c",
+        "repository":  "https://github.com/tree-sitter/tree-sitter-c",
+        "version":  "v0.24.2",
+        "commit":  "b780e47fc780ddc8da13afa35a3f4ed5c157823d",
+        "tarball_url":  "https://github.com/tree-sitter/tree-sitter-c/archive/b780e47fc780ddc8da13afa35a3f4ed5c157823d.tar.gz",
+        "tarball_sha256":  "dc3979e40fce678c27273ba8ab93b48b5acd6b91d1dfde6a4451222d366d689f",
+        "license":  "MIT"
+    },
+    {
+        "name":  "tree-sitter-cpp",
+        "repository":  "https://github.com/tree-sitter/tree-sitter-cpp",
+        "version":  "v0.23.4",
+        "commit":  "f41e1a044c8a84ea9fa8577fdd2eab92ec96de02",
+        "tarball_url":  "https://github.com/tree-sitter/tree-sitter-cpp/archive/f41e1a044c8a84ea9fa8577fdd2eab92ec96de02.tar.gz",
+        "tarball_sha256":  "ad4b9b56602e9b14082637988f0042521006819960ed8c308bc24ded9ceb9331",
+        "license":  "MIT"
+    },
+    {
+        "name":  "tree-sitter-python",
+        "repository":  "https://github.com/tree-sitter/tree-sitter-python",
+        "version":  "v0.25.0",
+        "commit":  "293fdc02038ee2bf0e2e206711b69c90ac0d413f",
+        "tarball_url":  "https://github.com/tree-sitter/tree-sitter-python/archive/293fdc02038ee2bf0e2e206711b69c90ac0d413f.tar.gz",
+        "tarball_sha256":  "b74d8ba6730535354175436208fe1452fd464f235263959ca40b8bf32cb23dc6",
+        "license":  "MIT"
+    },
+    {
+        "name":  "tree-sitter-java",
+        "repository":  "https://github.com/tree-sitter/tree-sitter-java",
+        "version":  "v0.23.5",
+        "commit":  "94703d5a6bed02b98e438d7cad1136c01a60ba2c",
+        "tarball_url":  "https://github.com/tree-sitter/tree-sitter-java/archive/94703d5a6bed02b98e438d7cad1136c01a60ba2c.tar.gz",
+        "tarball_sha256":  "39dea56cc3bb5fb1658f79b195a92b6f08885886bca636adf2dc6243af641c47",
+        "license":  "MIT"
+    },
+    {
+        "name":  "tree-sitter-javascript",
+        "repository":  "https://github.com/tree-sitter/tree-sitter-javascript",
+        "version":  "v0.25.0",
+        "commit":  "44c892e0be055ac465d5eeddae6d3e194424e7de",
+        "tarball_url":  "https://github.com/tree-sitter/tree-sitter-javascript/archive/44c892e0be055ac465d5eeddae6d3e194424e7de.tar.gz",
+        "tarball_sha256":  "a13fa28148e41bb939b2c2b8cd73c4b4295273b70cbac55a7a589020f52b9611",
+        "license":  "MIT"
+    },
+    {
+        "name":  "tree-sitter-typescript",
+        "repository":  "https://github.com/tree-sitter/tree-sitter-typescript",
+        "version":  "v0.23.2",
+        "commit":  "f975a621f4e7f532fe322e13c4f79495e0a7b2e7",
+        "tarball_url":  "https://github.com/tree-sitter/tree-sitter-typescript/archive/f975a621f4e7f532fe322e13c4f79495e0a7b2e7.tar.gz",
+        "tarball_sha256":  "4de2e82e557810eecb93cb3b31fbb3bd28ba4c91ba9a6c6164bcaa074125b7b5",
+        "license":  "MIT"
+    },
+    {
+        "name":  "nlohmann-json",
+        "repository":  "https://github.com/nlohmann/json",
+        "version":  "v3.11.3",
+        "commit":  "9cca280a4d0ccf0c08f47a99aa71d1b0e52f8d03",
+        "tarball_url":  "https://github.com/nlohmann/json/archive/9cca280a4d0ccf0c08f47a99aa71d1b0e52f8d03.tar.gz",
+        "tarball_sha256":  "0dbc5e40a01ff142e7e68c03e85247a4dcede2f592d12d3677dee3664d17975a",
+        "license":  "MIT"
+    }
+]

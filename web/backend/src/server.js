@@ -1,60 +1,37 @@
-const express = require('express');
-const cors = require('cors');
-const path = require('path');
-const fs = require('fs');
+const { createApp } = require('./app');
 
-const uploadRoutes = require('./routes/upload');
-const analysisRoutes = require('./routes/analysis');
-const resultsRoutes = require('./routes/results');
-const db = require('./db');
+function startServer() {
+  const { app, config, engine, close } = createApp();
+  const server = app.listen(config.port, config.host, async () => {
+    const info = await engine.verifyBinary();
+    console.log(
+      `EchoTrace backend listening on http://${config.host}:${config.port} ` +
+      `(engine=${info.available ? `${info.version} @ ${info.binary}` : `UNAVAILABLE: ${info.error}`})`
+    );
+  });
 
-const app = express();
-const PORT = process.env.PORT || 3001;
-
-// Ensure upload directory exists
-const UPLOAD_DIR = path.join(__dirname, '..', 'uploads');
-if (!fs.existsSync(UPLOAD_DIR)) {
-    fs.mkdirSync(UPLOAD_DIR, { recursive: true });
-}
-
-// Middleware
-app.use(cors());
-app.use(express.json());
-app.use(express.urlencoded({ extended: true }));
-
-// API Routes
-app.use('/api/upload', uploadRoutes);
-app.use('/api/analysis', analysisRoutes);
-app.use('/api/results', resultsRoutes);
-
-// Health check
-app.get('/api/health', (req, res) => {
-    res.json({
-        status: 'ok',
-        version: '1.0.0',
-        engine: 'echotrace',
-        timestamp: new Date().toISOString()
+  let shuttingDown = false;
+  const shutdown = async (signal) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`Received ${signal}; shutting down EchoTrace backend...`);
+    server.close(async () => {
+      await close();
+      process.exit(0);
     });
-});
+    setTimeout(async () => {
+      await close();
+      process.exit(1);
+    }, 5000).unref();
+  };
 
-// Serve static frontend in production
-const frontendBuild = path.join(__dirname, '..', '..', 'frontend', 'dist');
-if (fs.existsSync(frontendBuild)) {
-    app.use(express.static(frontendBuild));
-    app.get('*', (req, res) => {
-        if (!req.path.startsWith('/api')) {
-            res.sendFile(path.join(frontendBuild, 'index.html'));
-        }
-    });
+  process.on('SIGINT', () => shutdown('SIGINT'));
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+  return { server, close };
 }
-
-// Initialize database and start server
-db.initialize();
 
 if (require.main === module) {
-    app.listen(PORT, () => {
-        console.log(`EchoTrace backend running on http://localhost:${PORT}`);
-    });
+  startServer();
 }
 
-module.exports = app;
+module.exports = { startServer };

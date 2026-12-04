@@ -1,68 +1,233 @@
-import { useMemo } from 'react';
-import './SimilarityMatrix.css';
+import { useMemo, useState } from 'react';
+import type { JobFileSummary, MatchPair } from '../types/api';
+import { formatPct, similaritySeverityClass } from '../utils/format';
 
 interface SimilarityMatrixProps {
-  matches: any[];
+  files: JobFileSummary[];
+  matches: MatchPair[];
+  onSelectMatch: (match: MatchPair) => void;
 }
 
-export default function SimilarityMatrix({ matches }: SimilarityMatrixProps) {
-  const { files, matrix } = useMemo(() => {
-    if (!matches) return { files: [], matrix: {} };
-    const files = Array.from(new Set(matches.flatMap(m => [m.file_a, m.file_b]))).sort();
-    
-    const matrix: Record<string, Record<string, number>> = {};
-    files.forEach(f => {
-      matrix[f] = {};
-      matrix[f][f] = 100; // 100% with itself
-    });
+function pairKey(a: string, b: string): string {
+  return a < b ? `${a}\u0000${b}` : `${b}\u0000${a}`;
+}
 
-    matches.forEach(m => {
-      matrix[m.file_a][m.file_b] = m.similarity;
-      matrix[m.file_b][m.file_a] = m.similarity;
-    });
+const PAGE_SIZE = 20;
 
-    return { files, matrix };
+export function SimilarityMatrix({
+  files,
+  matches,
+  onSelectMatch,
+}: SimilarityMatrixProps) {
+  const [search, setSearch] = useState('');
+  const [rowPage, setRowPage] = useState(0);
+  const [colPage, setColPage] = useState(0);
+
+  const submissionFiles = useMemo(
+    () => files.filter((f) => f.role === 'submission'),
+    [files]
+  );
+
+  const filteredFiles = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return submissionFiles;
+    return submissionFiles.filter(
+      (f) =>
+        f.displayPath.toLowerCase().includes(q) ||
+        f.language.toLowerCase().includes(q)
+    );
+  }, [submissionFiles, search]);
+
+  const matchMap = useMemo(() => {
+    const m = new Map<string, MatchPair>();
+    for (const pair of matches) {
+      m.set(pairKey(pair.file_a, pair.file_b), pair);
+    }
+    return m;
   }, [matches]);
 
-  if (files.length === 0) return <div>No matrix data</div>;
+  const totalRowPages = Math.max(1, Math.ceil(filteredFiles.length / PAGE_SIZE));
+  const totalColPages = Math.max(1, Math.ceil(filteredFiles.length / PAGE_SIZE));
+  const safeRowPage = Math.min(rowPage, totalRowPages - 1);
+  const safeColPage = Math.min(colPage, totalColPages - 1);
 
-  const getColor = (sim: number) => {
-    // 0 = #161b22, 100 = #da3633 (red)
-    const ratio = sim / 100;
-    return `rgba(218, 54, 51, ${ratio})`;
-  };
+  const visibleRows = useMemo(
+    () =>
+      filteredFiles.slice(
+        safeRowPage * PAGE_SIZE,
+        safeRowPage * PAGE_SIZE + PAGE_SIZE
+      ),
+    [filteredFiles, safeRowPage]
+  );
+
+  const visibleCols = useMemo(
+    () =>
+      filteredFiles.slice(
+        safeColPage * PAGE_SIZE,
+        safeColPage * PAGE_SIZE + PAGE_SIZE
+      ),
+    [filteredFiles, safeColPage]
+  );
+
+  if (submissionFiles.length === 0) {
+    return <div className="alert">No submission files found in this analysis.</div>;
+  }
 
   return (
-    <div className="matrix-wrapper">
-      <table className="sim-matrix">
-        <thead>
-          <tr>
-            <th></th>
-            {files.map(f => (
-              <th key={f} title={f}><div className="rotated-th"><span>{f}</span></div></th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {files.map(row => (
-            <tr key={row}>
-              <td className="row-header" title={row}>{row}</td>
-              {files.map(col => {
-                const sim = matrix[row][col] || 0;
-                return (
-                  <td 
-                    key={col} 
-                    style={{ backgroundColor: getColor(sim) }}
-                    title={`${row} vs ${col}\nSimilarity: ${sim.toFixed(1)}%`}
-                  >
-                    {sim.toFixed(0)}%
-                  </td>
-                );
-              })}
+    <div className="panel">
+      <div className="section-header" style={{ marginBottom: '12px' }}>
+        <div>
+          <h3 style={{ margin: 0, fontSize: '1rem' }}>
+            All-Files Similarity Matrix ({submissionFiles.length} analyzed files)
+          </h3>
+          <p className="section-subtitle">
+            Every submitted file is represented. Cross-language pairs and insufficient-evidence files are explicitly marked; click any scored cell to open side-by-side comparison.
+          </p>
+        </div>
+
+        <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+          <input
+            type="search"
+            className="input"
+            style={{ width: '230px' }}
+            placeholder="Filter matrix files..."
+            aria-label="Filter matrix files"
+            value={search}
+            onChange={(e) => {
+              setSearch(e.target.value);
+              setRowPage(0);
+              setColPage(0);
+            }}
+          />
+          {totalRowPages > 1 && (
+            <div style={{ display: 'flex', gap: '6px', alignItems: 'center', fontSize: '0.8rem' }}>
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={safeRowPage === 0}
+                onClick={() => setRowPage((p) => Math.max(0, p - 1))}
+              >
+                Prev Rows
+              </button>
+              <span className="num">
+                R {safeRowPage + 1}/{totalRowPages}
+              </span>
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={safeRowPage + 1 >= totalRowPages}
+                onClick={() => setRowPage((p) => p + 1)}
+              >
+                Next Rows
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={safeColPage === 0}
+                onClick={() => setColPage((p) => Math.max(0, p - 1))}
+              >
+                Prev Cols
+              </button>
+              <span className="num">
+                C {safeColPage + 1}/{totalColPages}
+              </span>
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={safeColPage + 1 >= totalColPages}
+                onClick={() => setColPage((p) => p + 1)}
+              >
+                Next Cols
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+
+      <div className="matrix-scroll">
+        <table className="matrix-table" aria-label="Similarity matrix">
+          <thead>
+            <tr>
+              <th>Submission File</th>
+              {visibleCols.map((col) => (
+                <th key={col.fileId} title={`${col.displayPath} (${col.language})`}>
+                  {col.displayPath}
+                </th>
+              ))}
             </tr>
-          ))}
-        </tbody>
-      </table>
+          </thead>
+          <tbody>
+            {visibleRows.map((row) => (
+              <tr key={row.fileId}>
+                <th title={`${row.displayPath} | ${row.language} | ${row.evidenceStatus || 'unknown'}`}>
+                  <div>{row.displayPath}</div>
+                  <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)', fontWeight: 400 }}>
+                    {row.language}
+                    {row.evidenceStatus === 'insufficient_evidence' ? ' · Low evidence' : ''}
+                    {row.parseStatus === 'incomplete' ? ' · Incomplete AST' : ''}
+                  </div>
+                </th>
+                {visibleCols.map((col) => {
+                  if (row.fileId === col.fileId) {
+                    return (
+                      <td key={col.fileId} className="matrix-diag" title="Self comparison">
+                        100%
+                      </td>
+                    );
+                  }
+                  if (row.language !== col.language) {
+                    return (
+                      <td
+                        key={col.fileId}
+                        className="matrix-na"
+                        title={`Cross-language (${row.language} vs ${col.language}) excluded`}
+                      >
+                        N/A
+                      </td>
+                    );
+                  }
+                  if (
+                    row.evidenceStatus === 'insufficient_evidence' ||
+                    col.evidenceStatus === 'insufficient_evidence'
+                  ) {
+                    return (
+                      <td
+                        key={col.fileId}
+                        className="matrix-na"
+                        title="Insufficient tokens/fingerprints in one or both files"
+                      >
+                        Low ev.
+                      </td>
+                    );
+                  }
+
+                  const match = matchMap.get(pairKey(row.displayPath, col.displayPath));
+                  if (!match) {
+                    return (
+                      <td key={col.fileId} className="pct-low num" title="0.00% or below filter threshold">
+                        0.0%
+                      </td>
+                    );
+                  }
+
+                  return (
+                    <td key={col.fileId} style={{ padding: '2px' }}>
+                      <button
+                        type="button"
+                        className={`matrix-cell-btn ${similaritySeverityClass(match.similarity)}`}
+                        onClick={() => onSelectMatch(match)}
+                        title={`Compare ${match.file_a} and ${match.file_b} (${formatPct(match.similarity)})`}
+                      >
+                        {match.similarity.toFixed(1)}%
+                      </button>
+                    </td>
+                  );
+                })}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
     </div>
   );
 }

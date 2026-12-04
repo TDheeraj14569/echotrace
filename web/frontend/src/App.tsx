@@ -1,34 +1,110 @@
-import { useState } from 'react'
-import Header from './components/Header'
-import Upload from './pages/Upload'
-import Results from './pages/Results'
-import History from './pages/History'
-import './App.css'
+import { Component, useEffect, useState, type ReactNode } from 'react';
+import { getHealth } from './api/client';
+import { Header, type ActiveRoute } from './components/Header';
+import { BenchmarkPage } from './pages/BenchmarkPage';
+import { HistoryPage } from './pages/HistoryPage';
+import { ResultsPage } from './pages/ResultsPage';
+import { WorkspacePage } from './pages/WorkspacePage';
+import type { HealthResponse } from './types/api';
 
-type Page = 'upload' | 'results' | 'history';
+class AppErrorBoundary extends Component<
+  { children: ReactNode },
+  { hasError: boolean; message: string }
+> {
+  constructor(props: { children: ReactNode }) {
+    super(props);
+    this.state = { hasError: false, message: '' };
+  }
 
-function App() {
-  const [currentPage, setCurrentPage] = useState<Page>('upload');
-  const [currentJobId, setCurrentJobId] = useState<string | null>(null);
+  static getDerivedStateFromError(error: Error) {
+    return { hasError: true, message: error.message || 'Unexpected rendering error' };
+  }
 
-  const navigateTo = (page: Page, jobId?: string) => {
-    setCurrentPage(page);
-    if (jobId) {
-      setCurrentJobId(jobId);
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="app-main">
+          <div className="alert alert-error">
+            <strong>Application Error:</strong> {this.state.message}
+          </div>
+        </div>
+      );
     }
+    return this.props.children;
+  }
+}
+
+export function App() {
+  const [route, setRoute] = useState<ActiveRoute>('workspace');
+  const [activeJobId, setActiveJobId] = useState<string | null>(null);
+  const [health, setHealth] = useState<HealthResponse | null>(null);
+  const [theme, setTheme] = useState<'dark' | 'light'>(() => {
+    try {
+      const saved = window.localStorage.getItem('echotrace_theme');
+      return saved === 'light' ? 'light' : 'dark';
+    } catch {
+      return 'dark';
+    }
+  });
+
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', theme);
+    try {
+      window.localStorage.setItem('echotrace_theme', theme);
+    } catch {
+      // Ignore storage error.
+    }
+  }, [theme]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    getHealth(controller.signal)
+      .then(setHealth)
+      .catch(() => {
+        setHealth(null);
+      });
+    return () => controller.abort();
+  }, []);
+
+  const handleOpenJob = (jobId: string) => {
+    setActiveJobId(jobId);
+    setRoute('results');
   };
 
   return (
-    <div className="app-container">
-      <Header current={currentPage} onNavigate={(p) => navigateTo(p)} />
-      
-      <main className="main-content">
-        {currentPage === 'upload' && <Upload onAnalysisStarted={(jobId) => navigateTo('results', jobId)} />}
-        {currentPage === 'results' && <Results jobId={currentJobId} />}
-        {currentPage === 'history' && <History onViewJob={(jobId) => navigateTo('results', jobId)} />}
+    <div className="app-shell">
+      <Header
+        activeRoute={route}
+        hasActiveResult={Boolean(activeJobId)}
+        onNavigate={setRoute}
+        theme={theme}
+        onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+        health={health}
+      />
+
+      <main className="app-main">
+        <AppErrorBoundary>
+          {route === 'workspace' && <WorkspacePage onJobStarted={handleOpenJob} />}
+          {route === 'results' && activeJobId && (
+            <ResultsPage
+              jobId={activeJobId}
+              onOpenHistory={() => setRoute('history')}
+              onDeleted={() => {
+                setActiveJobId(null);
+                setRoute('history');
+              }}
+            />
+          )}
+          {route === 'history' && <HistoryPage onOpenJob={handleOpenJob} />}
+          {route === 'benchmark' && <BenchmarkPage />}
+        </AppErrorBoundary>
       </main>
+
+      <footer className="footer-note">
+        EchoTrace Platform v2.0.0 — Deterministic Tree-sitter AST, Winnowed Fingerprinting, and Relationship Graph Analysis.
+      </footer>
     </div>
-  )
+  );
 }
 
-export default App
+export default App;

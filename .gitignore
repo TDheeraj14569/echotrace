@@ -3,7 +3,7 @@ build/
 bin/
 obj/
 
-# Generated reports
+# Generated reports & outputs
 report*.html
 !web/frontend/index.html
 *.csv
@@ -11,31 +11,20 @@ report*.html
 # Dependencies
 node_modules/
 
-# Web artifacts
+# Web runtime artifacts
 web/backend/uploads/
 web/backend/data/
 web/frontend/dist/
 
-# OS files
+# OS & Editor files
 .DS_Store
 Thumbs.db
-
-# IDE
 .vscode/
 .idea/
 *.swp
 *.swo
 
-# Ad-hoc test files
-*.json
-!package.json
-!package-lock.json
-!tsconfig.json
-!tsconfig.node.json
-*.txt
+# Logs & temporary files
 *.log
-test_20_files/
-live_res.txt
-live_upload.json
-test_output.json
-css_events.jsonl
+*.tmp
+*.echotrace.tmp
