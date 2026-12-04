@@ -61,6 +61,13 @@ test('GET /api/health verifies SQLite, C++ binary availability, security headers
       .get('/api/results')
       .set('Origin', 'https://untrusted.example');
     assert.equal(corsBlocked.status, 403);
+
+    // Same-origin proxied requests (e.g. Render/reverse proxy) allowed cleanly
+    const sameOriginAllowed = await request(instance.app)
+      .get('/api/results')
+      .set('Host', 'echotrace-demo.onrender.com')
+      .set('Origin', 'https://echotrace-demo.onrender.com');
+    assert.equal(sameOriginAllowed.status, 200);
   } finally {
     await instance.close();
     fs.rmSync(dirs.base, { recursive: true, force: true });

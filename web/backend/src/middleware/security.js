@@ -20,6 +20,7 @@ function createSecurityHeaders() {
         frameAncestors: ["'none'"],
         baseUri: ["'self'"],
         formAction: ["'self'"],
+        upgradeInsecureRequests: null,
       },
     },
     crossOriginEmbedderPolicy: false,
@@ -27,19 +28,29 @@ function createSecurityHeaders() {
   });
 }
 
+function isSameOriginRequest(req, origin) {
+  try {
+    const originHost = new URL(origin).host.toLowerCase();
+    const rawHost = String(req.get('x-forwarded-host') || req.get('host') || '').split(',')[0].trim().toLowerCase();
+    return Boolean(originHost && rawHost && originHost === rawHost);
+  } catch {
+    return false;
+  }
+}
+
 function createCorsMiddleware(allowedOrigins) {
   const originSet = new Set(allowedOrigins || []);
-  return cors({
-    origin(origin, callback) {
-      // Allow same-origin / server-to-server / supertest requests with no Origin header.
-      if (!origin || originSet.has(origin)) {
-        return callback(null, true);
-      }
-      return callback(new HttpError(403, `Origin '${origin}' is not permitted by CORS`, 'CORS_FORBIDDEN'));
-    },
-    methods: ['GET', 'POST', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'X-API-Key', 'Authorization'],
-    maxAge: 600,
+  return cors((req, callback) => {
+    const origin = req.get('origin');
+    const baseOpts = {
+      methods: ['GET', 'POST', 'DELETE', 'OPTIONS'],
+      allowedHeaders: ['Content-Type', 'X-API-Key', 'Authorization'],
+      maxAge: 600,
+    };
+    if (!origin || originSet.has(origin) || isSameOriginRequest(req, origin)) {
+      return callback(null, { ...baseOpts, origin: true });
+    }
+    return callback(new HttpError(403, `Origin '${origin}' is not permitted by CORS`, 'CORS_FORBIDDEN'));
   });
 }
 

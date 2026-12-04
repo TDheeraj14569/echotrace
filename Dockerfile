@@ -22,7 +22,7 @@ RUN cmake -S . -B /build -G Ninja \
       -DCMAKE_BUILD_TYPE=Release \
       -DECHOTRACE_BUILD_TESTS=ON \
       -DECHOTRACE_BUILD_BENCH=ON \
-  && cmake --build /build --parallel \
+  && cmake --build /build --parallel 2 \
   && ctest --test-dir /build --output-on-failure
 
 # Stage 2: Build React + TypeScript frontend
