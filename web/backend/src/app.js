@@ -77,6 +77,7 @@ function createApp(overrides = {}) {
         max: config.rateLimitMax,
         standardHeaders: true,
         legacyHeaders: false,
+        skip: (req) => req.method === 'GET' || req.method === 'HEAD',
         handler: (_req, _res, next) => {
           next(new HttpError(429, 'Too many requests; please try again shortly', 'RATE_LIMITED'));
         },

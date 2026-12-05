@@ -523,7 +523,7 @@ test('History pagination/status validation, restart queued recovery, rate limiti
     assert.equal(resumed.status, 'completed');
     await instance.close();
 
-    // Dedicated rate-limit check on mutation routes (/api/upload)
+    // Dedicated rate-limit check on mutation routes (/api/upload), while GET /status stays unthrottled
     const limitedApp = createApp({
       dataDir: dirs.dataDir,
       uploadDir: dirs.uploadDir,
@@ -538,6 +538,11 @@ test('History pagination/status validation, restart queued recovery, rate limiti
       assert.notEqual(r2.status, 429);
       assert.equal(r3.status, 429);
       assert.equal(r3.body.code, 'RATE_LIMITED');
+
+      for (let i = 0; i < 4; i += 1) {
+        const pollRes = await request(limitedApp.app).get(`/api/analysis/${up1.body.jobId}/status`);
+        assert.equal(pollRes.status, 200);
+      }
     } finally {
       await limitedApp.close();
     }
