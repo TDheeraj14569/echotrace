@@ -71,6 +71,9 @@ public:
                                   std::string_view field_name,
                                   const SyntaxTree& tree) const override
     {
+        if (node_type == "pointer_declarator") return "PTR_DECL";
+        if (node_type == "function_declarator") return "FN_DECL";
+        if (node_type == "parenthesized_declarator") return "PAREN_DECL";
         if (node_type == "pointer_expression" || node_type == "cast_expression" ||
             node_type == "sizeof_expression" || node_type == "preproc_include" ||
             node_type == "preproc_def" || node_type == "preproc_function_def")

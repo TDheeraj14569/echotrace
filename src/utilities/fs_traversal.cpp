@@ -16,34 +16,69 @@ namespace stdfs = std::filesystem;
 namespace
 {
 
-void walk(const stdfs::path& root,
+void walk(const stdfs::path& current,
           const stdfs::path& base,
           const DiscoveryOptions& options,
           std::unordered_set<std::string>& visited_dirs,
+          std::unordered_set<std::string>& active_ancestors,
           std::vector<DiscoveredFile>& out)
 {
     std::error_code ec;
-    const auto canon_dir = stdfs::canonical(root, ec);
-    const std::string dir_key = ec ? root.lexically_normal().string() : canon_dir.string();
-    if (!visited_dirs.insert(dir_key).second)
+    const auto canon_dir = stdfs::canonical(current, ec);
+    const std::string dir_key = ec ? current.lexically_normal().string() : canon_dir.string();
+
+    if (active_ancestors.count(dir_key) > 0)
     {
         if (options.warnings)
         {
             options.warnings->push_back("skipped cyclic directory symlink '" +
-                                        text::normalize_slashes(root.string()) + "'");
+                                        text::normalize_slashes(current.string()) + "'");
         }
         return;
     }
 
-    for (auto it = stdfs::directory_iterator(root, ec);
-         !ec && it != stdfs::directory_iterator();
-         it.increment(ec))
+    if (!visited_dirs.insert(dir_key).second)
+    {
+        if (options.warnings)
+        {
+            options.warnings->push_back("skipped duplicate directory symlink '" +
+                                        text::normalize_slashes(current.string()) + "'");
+        }
+        return;
+    }
+
+    active_ancestors.insert(dir_key);
+    struct ActiveGuard
+    {
+        std::unordered_set<std::string>& set;
+        std::string key;
+        ~ActiveGuard() { set.erase(key); }
+    } active_guard{active_ancestors, dir_key};
+
+    std::error_code dir_ec;
+    auto it = stdfs::directory_iterator(current, dir_ec);
+    if (dir_ec)
+    {
+        if (current == base)
+        {
+            throw std::runtime_error("directory traversal failed under '" + current.string() +
+                                     "': " + dir_ec.message());
+        }
+        if (options.warnings)
+        {
+            options.warnings->push_back("skipped unreadable subdirectory '" +
+                                        text::normalize_slashes(current.string()) +
+                                        "': " + dir_ec.message());
+        }
+        return;
+    }
+
+    for (; !dir_ec && it != stdfs::directory_iterator(); it.increment(dir_ec))
     {
         const auto& entry = *it;
         const auto name = entry.path().filename().string();
 
         std::error_code entry_ec;
-        const bool is_sym = entry.is_symlink(entry_ec);
         const auto target_status = entry.status(entry_ec);
         if (entry_ec)
         {
@@ -62,7 +97,7 @@ void walk(const stdfs::path& root,
             {
                 continue;
             }
-            walk(entry.path(), base, options, visited_dirs, out);
+            walk(entry.path(), base, options, visited_dirs, active_ancestors, out);
         }
         else if (stdfs::is_regular_file(target_status))
         {
@@ -77,15 +112,23 @@ void walk(const stdfs::path& root,
             std::error_code rel_ec;
             auto rel = stdfs::relative(entry.path(), base, rel_ec);
             file.display = text::normalize_slashes(rel_ec ? name : rel.string());
-            (void)is_sym;
             out.push_back(std::move(file));
         }
     }
 
-    if (ec)
+    if (dir_ec)
     {
-        throw std::runtime_error("directory traversal failed under '" + root.string() +
-                                 "': " + ec.message());
+        if (current == base)
+        {
+            throw std::runtime_error("directory traversal failed under '" + current.string() +
+                                     "': " + dir_ec.message());
+        }
+        if (options.warnings)
+        {
+            options.warnings->push_back("partial directory read in '" +
+                                        text::normalize_slashes(current.string()) +
+                                        "': " + dir_ec.message());
+        }
     }
 }
 
@@ -106,13 +149,14 @@ bool is_ignored_directory(const std::string& dir_name)
     {
         return true;
     }
-    if (dir_name == "build" || dir_name == "out" || dir_name == "bin" ||
-        dir_name == "dist" || dir_name == "node_modules" ||
-        dir_name == "__pycache__" || dir_name == "target" || dir_name == "venv")
+    const std::string lower = text::to_lower(dir_name);
+    if (lower == "build" || lower == "out" || lower == "bin" ||
+        lower == "dist" || lower == "node_modules" ||
+        lower == "__pycache__" || lower == "target" || lower == "venv")
     {
         return true;
     }
-    if (dir_name.size() >= 11 && dir_name.compare(0, 11, "cmake-build") == 0)
+    if (lower.size() >= 11 && lower.compare(0, 11, "cmake-build") == 0)
     {
         return true;
     }
@@ -135,7 +179,8 @@ std::vector<DiscoveredFile> discover_sources(const std::string& root,
     if (stdfs::is_directory(status))
     {
         std::unordered_set<std::string> visited_dirs;
-        walk(root_path, root_path, options, visited_dirs, out);
+        std::unordered_set<std::string> active_ancestors;
+        walk(root_path, root_path, options, visited_dirs, active_ancestors, out);
     }
     else if (stdfs::is_regular_file(status))
     {

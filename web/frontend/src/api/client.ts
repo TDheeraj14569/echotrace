@@ -160,11 +160,19 @@ export function cancelAnalysis(jobId: string): Promise<{ jobId: string; status: 
   });
 }
 
-export function getResultsList(signal?: AbortSignal): Promise<{
+export function getResultsList(
+  params?: { limit?: number; offset?: number; status?: string },
+  signal?: AbortSignal
+): Promise<{
   total: number;
   items: HistoryJobItem[];
 }> {
-  return requestJson('/results', { signal });
+  const sp = new URLSearchParams();
+  if (params?.limit !== undefined) sp.set('limit', String(params.limit));
+  if (params?.offset !== undefined) sp.set('offset', String(params.offset));
+  if (params?.status) sp.set('status', params.status);
+  const qs = sp.toString();
+  return requestJson(`/results${qs ? `?${qs}` : ''}`, { signal });
 }
 
 export function getResultDetail(

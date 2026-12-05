@@ -32,13 +32,14 @@ import {
 
 interface ResultsPageProps {
   jobId: string;
+  theme?: 'dark' | 'light';
   onOpenHistory: () => void;
   onDeleted: () => void;
 }
 
 type ResultTab = 'pairs' | 'matrix' | 'graph' | 'functions' | 'files';
 
-export function ResultsPage({ jobId, onOpenHistory, onDeleted }: ResultsPageProps) {
+export function ResultsPage({ jobId, theme = 'dark', onOpenHistory, onDeleted }: ResultsPageProps) {
   const [statusData, setStatusData] = useState<JobStatusResponse | null>(null);
   const [result, setResult] = useState<AnalysisResultPayload | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -72,25 +73,30 @@ export function ResultsPage({ jobId, onOpenHistory, onDeleted }: ResultsPageProp
       }
     };
 
-    const pollStatus = async () => {
+    const pollStatus = async (consecutiveErrors = 0) => {
       try {
         const st = await getAnalysisStatus(jobId, controller.signal);
         if (!active) return;
         setStatusData(st);
+        setError(null);
         if (st.status === 'completed') {
           await loadCompleted();
           return;
         }
         if (st.status === 'pending' || st.status === 'running') {
-          pollTimer = window.setTimeout(pollStatus, 450);
+          pollTimer = window.setTimeout(() => pollStatus(0), 1000);
         }
       } catch (err) {
         if (!active || (err as Error).name === 'AbortError') return;
+        if (consecutiveErrors < 2) {
+          pollTimer = window.setTimeout(() => pollStatus(consecutiveErrors + 1), 1500);
+          return;
+        }
         setError(err instanceof Error ? err.message : 'Failed to check analysis status');
       }
     };
 
-    pollStatus();
+    pollStatus(0);
 
     return () => {
       active = false;
@@ -501,6 +507,11 @@ export function ResultsPage({ jobId, onOpenHistory, onDeleted }: ResultsPageProp
                       <td className="num">{formatPct(m.weighted_similarity, 1)}</td>
                       <td className="num">
                         {formatPct(m.coverage_a, 1)} / {formatPct(m.coverage_b, 1)}
+                        {m.max_containment !== undefined && m.max_containment > m.similarity + 15 && (
+                          <div style={{ fontSize: '0.7rem', color: 'var(--accent)' }}>
+                            Contain {formatPct(m.max_containment, 0)}
+                          </div>
+                        )}
                       </td>
                       <td>
                         <span className={`badge ${similarityBadgeClass(m.similarity)}`}>
@@ -534,6 +545,9 @@ export function ResultsPage({ jobId, onOpenHistory, onDeleted }: ResultsPageProp
           files={result.files}
           matches={result.matches}
           onSelectMatch={setSelectedMatch}
+          threshold={result.job.config.threshold}
+          mode={result.job.config.mode}
+          prunedPairs={s.pruned_pairs}
         />
       )}
 
@@ -542,6 +556,7 @@ export function ResultsPage({ jobId, onOpenHistory, onDeleted }: ResultsPageProp
           graph={result.graph}
           matches={result.matches}
           onSelectMatch={setSelectedMatch}
+          theme={theme}
         />
       )}
 

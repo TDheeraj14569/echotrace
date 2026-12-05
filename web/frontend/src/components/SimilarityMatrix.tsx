@@ -6,6 +6,9 @@ interface SimilarityMatrixProps {
   files: JobFileSummary[];
   matches: MatchPair[];
   onSelectMatch: (match: MatchPair) => void;
+  threshold?: number;
+  mode?: 'indexed' | 'exhaustive';
+  prunedPairs?: number;
 }
 
 function pairKey(a: string, b: string): string {
@@ -18,6 +21,9 @@ export function SimilarityMatrix({
   files,
   matches,
   onSelectMatch,
+  threshold = 0,
+  mode = 'indexed',
+  prunedPairs = 0,
 }: SimilarityMatrixProps) {
   const [search, setSearch] = useState('');
   const [rowPage, setRowPage] = useState(0);
@@ -169,9 +175,20 @@ export function SimilarityMatrix({
                 </th>
                 {visibleCols.map((col) => {
                   if (row.fileId === col.fileId) {
+                    const noSelfEvidence =
+                      row.evidenceStatus === 'insufficient_evidence' ||
+                      row.evidenceStatus === 'baseline_only';
                     return (
-                      <td key={col.fileId} className="matrix-diag" title="Self comparison">
-                        100%
+                      <td
+                        key={col.fileId}
+                        className={noSelfEvidence ? 'matrix-na' : 'matrix-diag'}
+                        title={
+                          noSelfEvidence
+                            ? 'Insufficient non-baseline fingerprint evidence for self-comparison'
+                            : 'Self comparison'
+                        }
+                      >
+                        {noSelfEvidence ? '—' : '100%'}
                       </td>
                     );
                   }
@@ -188,13 +205,15 @@ export function SimilarityMatrix({
                   }
                   if (
                     row.evidenceStatus === 'insufficient_evidence' ||
-                    col.evidenceStatus === 'insufficient_evidence'
+                    col.evidenceStatus === 'insufficient_evidence' ||
+                    row.evidenceStatus === 'baseline_only' ||
+                    col.evidenceStatus === 'baseline_only'
                   ) {
                     return (
                       <td
                         key={col.fileId}
                         className="matrix-na"
-                        title="Insufficient tokens/fingerprints in one or both files"
+                        title="Insufficient non-baseline tokens/fingerprints in one or both files"
                       >
                         Low ev.
                       </td>
@@ -203,8 +222,30 @@ export function SimilarityMatrix({
 
                   const match = matchMap.get(pairKey(row.displayPath, col.displayPath));
                   if (!match) {
+                    if (threshold > 0) {
+                      return (
+                        <td
+                          key={col.fileId}
+                          className="matrix-na num"
+                          title={`Pair below ${threshold}% analysis threshold`}
+                        >
+                          &lt;{threshold}%
+                        </td>
+                      );
+                    }
+                    if (mode === 'indexed' && prunedPairs > 0) {
+                      return (
+                        <td
+                          key={col.fileId}
+                          className="matrix-na"
+                          title="Pruned by indexed candidate search (0 shared fingerprints)"
+                        >
+                          Pruned
+                        </td>
+                      );
+                    }
                     return (
-                      <td key={col.fileId} className="pct-low num" title="0.00% or below filter threshold">
+                      <td key={col.fileId} className="pct-low num" title="0.00% measured similarity">
                         0.0%
                       </td>
                     );

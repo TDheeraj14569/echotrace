@@ -27,13 +27,13 @@ EchoTrace is a deterministic static-analysis platform written in C++20 with vend
 - **Baseline / Starter Code Suppression (`--baseline` / web baseline dropzone):**
   - Parses starter/template files per language and removes matching token and AST fingerprints before pairwise scoring.
 - **Explainable Matched-Region Reconstruction & Function Matching:**
-  - Anchors shared fingerprints, verifies exact tokens, extends bidirectionally, merges bounded gaps (`<= 4` token gaps), computes directional source coverage (`coverage_a`, `coverage_b`), classifies Type 1 / Type 2 / Type 3 pairs, and matches individual extracted AST functions/methods.
+  - Anchors shared token or AST fingerprints, verifies underlying tokens, extends bidirectionally, merges bounded proximate gaps (`max_token_gap = 6`, `max_diagonal_drift = 4`), reports directional source containment (`containment_a`, `containment_b`, `max_containment`) alongside Jaccard similarity, classifies Type 1 / Type 2 / Type 3 pairs, and matches individual extracted AST functions/methods.
 - **Clone Relationship Graph:**
   - Builds undirected similarity graphs with connected components, greedy modularity clustering, degree/weighted centrality, isolated-node tracking, and interactive Cytoscape.js visualization.
 - **Standalone CLI & Full Web Platform:**
-  - CLI outputs Text, CSV, Schema `2.0.0` JSON, and XSS-escaped self-contained HTML reports (`--format text|csv|json|html`), plus reproducible synthetic benchmarking (`echotrace benchmark`).
-  - Express + SQLite backend with WAL persistence, non-destructive corruption checks, bounded analysis worker queue, child-process cancellation, collision-safe `fileId` storage, security headers (`helmet`), strict path-traversal guards, and optional `ECHOTRACE_API_KEY`.
-  - React + TypeScript frontend featuring multi-file/folder workspace upload, baseline template upload, live status polling with cancel support, virtualized all-files Similarity Matrix, UTF-8 byte-accurate Side-by-Side Source Compare with region navigator, Cytoscape.js Graph inspector, History, and interactive Benchmark Lab.
+  - CLI outputs Text, formula-safe CSV, Schema `2.0.0` JSON (`Z` UTC timestamps), and XSS-escaped self-contained HTML reports (`--format text|csv|json|html`), enforces `--max-file-bytes` (16 MiB default), and includes reproducible synthetic benchmarking (`echotrace benchmark`) plus an independent evaluation suite (`echotrace_eval_tests`).
+  - Express + SQLite backend with WAL persistence, non-destructive corruption checks, `busboy` streaming disk uploads (live aggregate byte limit enforcement), `express-rate-limit` throttling, bounded analysis worker queue with startup queued-job recovery, `SIGTERM -> SIGKILL` process termination, canonical `realpath` confinement, and optional `ECHOTRACE_API_KEY`.
+  - React + TypeScript frontend featuring multi-file/folder workspace upload (with upload-preserving start retries), baseline template upload, live status polling with cancel support, paginated all-files Similarity Matrix, UTF-8 byte-accurate Side-by-Side Source Compare with region navigator, Cytoscape.js Graph inspector, server-paginated History, and interactive Benchmark Lab.
 
 ---
 
@@ -111,8 +111,11 @@ echotrace analyze ./submissions --baseline ./starter_code --similarity hybrid --
 # Compare two specific files exhaustively
 echotrace compare student_a.py student_b.py --format text
 
-# Force exhaustive search with custom k-gram and window parameters
-echotrace analyze ./submissions --mode exhaustive -k 6 -w 4 --header-language cpp
+# Force exhaustive search with custom k-gram, window, and size limits
+echotrace analyze ./submissions --mode exhaustive -k 6 -w 4 --header-language cpp --max-file-bytes 16777216
+
+# Disable identifier/literal normalization for literal comparison
+echotrace compare student_a.py student_b.py --no-normalize --format text
 
 # Run seeded synthetic ground-truth benchmark suite
 echotrace benchmark --files 60 --lines 60 --seed 42 --similarity hybrid --format text
@@ -173,13 +176,13 @@ Measured on Windows `x86_64` Release binary (`v2.0.0`, `seed=42`, `threshold=35.
 
 | Corpus Files | Tokens | Precision | Recall | F1 | Exhaustive (1t) | Indexed (1t) | Indexed (16t) |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| 20 (`lines=40`) | 2,184 | 100.00% | 100.00% | 100.00% | 0.55 ms | 0.64 ms | 4.24 ms |
-| 40 (`lines=60`) | 4,651 | 100.00% | 100.00% | 100.00% | 2.03 ms | 2.86 ms | 5.17 ms |
-| 60 (`lines=60`) | 5,549 | 100.00% | 100.00% | 100.00% | 3.79 ms | 4.96 ms | 6.37 ms |
-| 100 (`lines=80`) | 7,708 | 100.00% | 100.00% | 100.00% | 7.68 ms | 7.53 ms | 9.56 ms |
-| 200 (`lines=100`) | 27,771 | 46.15%* | 100.00% | 63.16% | 73.55 ms | 74.77 ms | 47.48 ms |
+| 20 (`lines=40`) | 2,163 | 100.00% | 100.00% | 100.00% | 0.71 ms | 0.86 ms | 3.85 ms |
+| 40 (`lines=60`) | 4,621 | 100.00% | 100.00% | 100.00% | 2.34 ms | 2.81 ms | 5.70 ms |
+| 60 (`lines=60`) | 5,534 | 100.00% | 100.00% | 100.00% | 4.00 ms | 4.74 ms | 7.38 ms |
+| 100 (`lines=80`) | 7,548 | 100.00% | 100.00% | 100.00% | 8.90 ms | 8.58 ms | 13.12 ms |
+| 200 (`lines=100`) | 27,918 | 60.00%* | 100.00% | 75.00% | 97.26 ms | 92.84 ms | 67.75 ms |
 
-*At 200 files, the benchmark corpus includes multi-function Steiner-triple negative combinations where minor weighted overlap slightly crosses the 35% threshold (42 of 3,199 negative pairs, 1.31% false-positive rate). See [BENCHMARKS.md](BENCHMARKS.md) for full details.*
+*At 200 files, the benchmark corpus scales to 72 true positive pairs (`100.00%` recall) and uses cyclic $\text{STS}(19)$ combinations across 19 domain idioms for negatives, where minor single-idiom overlap occasionally crosses 35% (`48` of `3,163` negative pairs = `1.52%` false-positive rate). See [BENCHMARKS.md](BENCHMARKS.md) for multi-seed variance and the independent evaluation suite.*
 
 ---
 

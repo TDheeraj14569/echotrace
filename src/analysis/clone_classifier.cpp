@@ -37,6 +37,15 @@ CloneClassificationResult classify_clone(const CloneClassificationInput& in,
     const double min_cov = std::min(in.coverage_a, in.coverage_b);
     const double max_cov = std::max(in.coverage_a, in.coverage_b);
 
+    // Require minimum corroborating span/fingerprint support before asserting Type 3 on longer files
+    // so coincidental single boilerplate k-grams do not trigger false syntactic clone labels.
+    const bool has_meaningful_support =
+        (std::max(in.token_count_a, in.token_count_b) < 10 && primary >= 70.0) ||
+        (in.longest_region_tokens >= 6) ||
+        (in.shared_fingerprint_count >= 2) ||
+        (in.matched_function_count >= 1) ||
+        (in.ast_similarity >= 40.0);
+
     const bool type1 = (in.token_similarity >= 95.0) &&
                        (in.ast_similarity >= 95.0 || in.ast_similarity == 0.0) &&
                        (min_cov >= 95.0) &&
@@ -47,7 +56,7 @@ CloneClassificationResult classify_clone(const CloneClassificationInput& in,
                         max_cov >= 70.0 &&
                         (in.region_count >= 1 || in.ast_similarity >= 85.0));
 
-    const bool type3 = !type1 && !type2 &&
+    const bool type3 = !type1 && !type2 && has_meaningful_support &&
                        ((primary >= 20.0 || in.weighted_similarity >= 20.0 ||
                          in.matched_function_count >= 1 || max_cov >= 25.0) &&
                         (in.region_count >= 1 || in.matched_function_count >= 1 || in.ast_similarity >= 25.0));

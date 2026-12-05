@@ -39,6 +39,7 @@ struct MatchedRegion
     std::size_t matched_tokens = 0;
     bool exact_lexical_match = false;
     std::size_t anchor_count = 1;
+    std::string evidence_channel = "token"; // "token" | "ast"
 
     std::string a_text;
     std::string b_text;
@@ -47,9 +48,11 @@ struct MatchedRegion
 struct FragmentOptions
 {
     std::size_t max_anchors_per_hash = 16;
-    std::size_t max_token_gap = 3;
+    std::size_t max_token_gap = 6;
+    std::size_t max_diagonal_drift = 4;
     std::size_t max_regions = 64;
     std::size_t max_snippet_bytes = 4096;
+    SimilarityMode similarity_mode = SimilarityMode::Hybrid;
 };
 
 struct ReconstructionResult

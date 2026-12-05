@@ -44,9 +44,9 @@ cd ../frontend && npm ci && npm run typecheck && npm test && npm run build
 
 ## 2. Engineering & Verification Standards
 
-- **C++ Warning & Sanitizers:** All C++ code compiles warning-free under `-Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wsign-conversion -Wnon-virtual-dtor -Wold-style-cast -Wcast-align` (or `/W4 /permissive-` on MSVC). Linux CI additionally validates the `sanitizer` preset (`-fsanitize=address,undefined`).
+- **C++ Warning & Sanitizers:** All C++ code compiles warning-free under `-Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wsign-conversion -Wnon-virtual-dtor -Wold-style-cast -Wcast-align` (or `/W4 /permissive-` on MSVC). Linux CI additionally validates the `sanitizer` preset with Clang (`CC=clang CXX=clang++`, `-fsanitize=address,undefined`), tests Node `20` and `22` against the Release binary, and verifies the multi-stage Docker build.
 - **Deterministic Outputs:** Scoring, region reconstruction, clustering, and seeded benchmarks must remain deterministic under fixed seeds (`Threads::Threads` multi-threaded runs must produce identical similarity scores and canonical match ordering compared to 1-thread runs).
-- **No Unwired Logic:** Every new CLI flag, parser capability, or backend endpoint requires end-to-end tests exercising the real integrated pipeline.
+- **No Unwired Logic:** Every new CLI flag, parser capability, or backend endpoint requires end-to-end tests exercising the real integrated pipeline (`tests/evaluation/test_independent_eval.cpp` provides independent ground-truth validation separate from synthetic benchmarks).
 
 ---
 

@@ -115,22 +115,20 @@ const TSLanguage* get_ts_language(ParserGrammar grammar) noexcept
     }
 }
 
-SyntaxTree SyntaxTree::parse(std::string_view source, ParserGrammar grammar)
+void SyntaxTree::parse_impl(std::string_view src_view, ParserGrammar grammar, SyntaxTree& result)
 {
-    SyntaxTree result;
-    result.source_ = std::string(source);
+    result.view_ = src_view;
     result.grammar_ = grammar;
-    result.line_index_ = text::LineIndex(result.source_);
-    result.bom_offset_ = text::utf8_bom_length(result.source_);
+    result.bom_offset_ = text::utf8_bom_length(src_view);
 
     const TSLanguage* ts_lang = get_ts_language(grammar);
     if (!ts_lang)
     {
         result.status_ = ParseStatus::Unsupported;
-        return result;
+        return;
     }
 
-    const std::size_t parse_len = result.source_.size() - result.bom_offset_;
+    const std::size_t parse_len = src_view.size() - result.bom_offset_;
     if (parse_len > static_cast<std::size_t>(std::numeric_limits<uint32_t>::max()))
     {
         throw std::runtime_error("source file exceeds 4 GiB parser limit");
@@ -146,7 +144,7 @@ SyntaxTree SyntaxTree::parse(std::string_view source, ParserGrammar grammar)
         throw std::runtime_error("Tree-sitter grammar ABI mismatch");
     }
 
-    const char* parse_ptr = result.source_.data() + result.bom_offset_;
+    const char* parse_ptr = src_view.data() + result.bom_offset_;
     result.tree_.reset(ts_parser_parse_string(
         parser.get(), nullptr, parse_ptr, static_cast<uint32_t>(parse_len)));
 
@@ -154,7 +152,7 @@ SyntaxTree SyntaxTree::parse(std::string_view source, ParserGrammar grammar)
     {
         result.status_ = ParseStatus::Incomplete;
         result.diagnostics_.push_back({"parser returned null syntax tree", 1, 1, 0, 0});
-        return result;
+        return;
     }
 
     TSNode root = ts_tree_root_node(result.tree_.get());
@@ -175,7 +173,24 @@ SyntaxTree SyntaxTree::parse(std::string_view source, ParserGrammar grammar)
     {
         result.status_ = ParseStatus::Complete;
     }
+}
 
+SyntaxTree SyntaxTree::parse(std::string_view source, ParserGrammar grammar)
+{
+    SyntaxTree result;
+    result.owned_source_ = std::string(source);
+    result.owned_line_index_ = text::LineIndex(result.owned_source_);
+    parse_impl(result.owned_source_, grammar, result);
+    return result;
+}
+
+SyntaxTree SyntaxTree::parse_borrowed(std::string_view source,
+                                      ParserGrammar grammar,
+                                      const text::LineIndex& shared_line_index)
+{
+    SyntaxTree result;
+    result.borrowed_line_index_ = &shared_line_index;
+    parse_impl(source, grammar, result);
     return result;
 }
 
@@ -188,8 +203,8 @@ std::pair<std::size_t, std::size_t> SyntaxTree::node_byte_span(TSNode node) cons
 {
     const std::size_t raw_start = static_cast<std::size_t>(ts_node_start_byte(node));
     const std::size_t raw_end   = static_cast<std::size_t>(ts_node_end_byte(node));
-    const std::size_t start = std::min(raw_start + bom_offset_, source_.size());
-    const std::size_t end   = std::min(raw_end + bom_offset_, source_.size());
+    const std::size_t start = std::min(raw_start + bom_offset_, view_.size());
+    const std::size_t end   = std::min(raw_end + bom_offset_, view_.size());
     const std::size_t len   = (end >= start) ? (end - start) : 0;
     return {start, len};
 }
@@ -197,7 +212,7 @@ std::pair<std::size_t, std::size_t> SyntaxTree::node_byte_span(TSNode node) cons
 std::string_view SyntaxTree::node_text(TSNode node) const noexcept
 {
     const auto [off, len] = node_byte_span(node);
-    return std::string_view(source_).substr(off, len);
+    return view_.substr(off, len);
 }
 
 void SyntaxTree::node_lines(TSNode node,
@@ -207,9 +222,10 @@ void SyntaxTree::node_lines(TSNode node,
                             std::size_t& end_col) const noexcept
 {
     const auto [off, len] = node_byte_span(node);
-    const auto [sl, sc] = line_index_.line_col(off);
+    const auto& idx = line_index();
+    const auto [sl, sc] = idx.line_col(off);
     const std::size_t end_pos = (len > 0) ? (off + len) : off;
-    const auto [el, ec] = line_index_.line_col(end_pos);
+    const auto [el, ec] = idx.line_col(end_pos);
     start_line = sl;
     start_col = sc;
     end_line = el;

@@ -4,7 +4,7 @@ services:
       context: .
       dockerfile: Dockerfile
     ports:
-      - "3001:3001"
+      - "127.0.0.1:3001:3001"
     volumes:
       - echotrace-uploads:/app/web/backend/uploads
       - echotrace-data:/app/web/backend/data
@@ -13,6 +13,9 @@ services:
       - PORT=3001
       - ECHOTRACE_MAX_CONCURRENT=2
       - ECHOTRACE_ANALYSIS_TIMEOUT_MS=60000
+      - ECHOTRACE_JOB_RETENTION_DAYS=7
+      - ECHOTRACE_API_KEY=${ECHOTRACE_API_KEY:-}
+    mem_limit: 1g
     restart: unless-stopped
 
 volumes:

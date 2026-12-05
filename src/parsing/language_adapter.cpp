@@ -1,10 +1,10 @@
 #include "echotrace/parsing/language_adapter.hpp"
+#include "echotrace/fingerprint/hash.hpp"
 #include "echotrace/fingerprint/winnow.hpp"
-#include "echotrace/utilities/text.hpp"
 
 #include <algorithm>
 #include <cctype>
-#include <utility>
+#include <string>
 
 namespace echotrace::parsing
 {
@@ -12,9 +12,9 @@ namespace echotrace::parsing
 namespace
 {
 
-bool is_whitespace_only(std::string_view sv) noexcept
+bool is_whitespace_only(std::string_view s) noexcept
 {
-    for (char c : sv)
+    for (char c : s)
     {
         if (!std::isspace(static_cast<unsigned char>(c)))
         {
@@ -24,16 +24,17 @@ bool is_whitespace_only(std::string_view sv) noexcept
     return true;
 }
 
-bool is_ast_delimiter_punctuation(std::string_view sv) noexcept
+bool is_ast_delimiter_punctuation(std::string_view raw) noexcept
 {
-    return sv == ";" || sv == "," || sv == "(" || sv == ")" ||
-           sv == "{" || sv == "}" || sv == "[" || sv == "]" || sv == ":";
+    return raw == "{" || raw == "}" || raw == "(" || raw == ")" ||
+           raw == ";" || raw == ",";
 }
 
+// Collapse only redundant expression grouping parentheses `((E))` -> `E`.
+// Declarator parentheses `(*fp)(int)` carry binding semantics and must NOT be unwrapped.
 bool is_single_paren_wrapper(TSNode node, std::string_view node_type) noexcept
 {
-    if (node_type != "parenthesized_expression" &&
-        node_type != "parenthesized_declarator")
+    if (node_type != "parenthesized_expression")
     {
         return false;
     }
@@ -44,6 +45,8 @@ void walk_tokens_rec(TSNode node,
                      std::string_view field_name,
                      const SyntaxTree& tree,
                      const LanguageAdapter& adapter,
+                     const normalization::NormalizationOptions& norm_opts,
+                     SymbolPool& pool,
                      std::vector<Token>& out)
 {
     if (ts_node_is_null(node) || ts_node_is_missing(node))
@@ -61,13 +64,20 @@ void walk_tokens_rec(TSNode node,
     std::size_t sl = 1, sc = 1, el = 1, ec = 1;
     tree.node_lines(node, sl, sc, el, ec);
 
-    // Non-interpolated string / char / regex literal collapses to a single "L" token.
     if (adapter.is_string_literal_node(type) && !adapter.is_interpolated_literal_node(node, type))
     {
         if (len > 0)
         {
-            std::string raw(tree.node_text(node));
-            out.push_back(Token{"L", std::move(raw), off, len, sl, sc, el, ec});
+            const std::uint32_t sym = norm_opts.normalize_literals
+                ? pool.intern("L")
+                : pool.intern(tree.node_text(node));
+            out.push_back(Token{sym,
+                                static_cast<std::uint32_t>(off),
+                                static_cast<std::uint32_t>(len),
+                                static_cast<std::uint32_t>(sl),
+                                static_cast<std::uint32_t>(sc),
+                                static_cast<std::uint32_t>(el),
+                                static_cast<std::uint32_t>(ec)});
         }
         return;
     }
@@ -76,8 +86,16 @@ void walk_tokens_rec(TSNode node,
     {
         if (len > 0)
         {
-            std::string raw(tree.node_text(node));
-            out.push_back(Token{"N", std::move(raw), off, len, sl, sc, el, ec});
+            const std::uint32_t sym = norm_opts.normalize_literals
+                ? pool.intern("N")
+                : pool.intern(tree.node_text(node));
+            out.push_back(Token{sym,
+                                static_cast<std::uint32_t>(off),
+                                static_cast<std::uint32_t>(len),
+                                static_cast<std::uint32_t>(sl),
+                                static_cast<std::uint32_t>(sc),
+                                static_cast<std::uint32_t>(el),
+                                static_cast<std::uint32_t>(ec)});
         }
         return;
     }
@@ -95,32 +113,43 @@ void walk_tokens_rec(TSNode node,
             return;
         }
 
-        std::string norm;
+        std::uint32_t sym = 0;
         if (adapter.is_type_node(type))
         {
-            norm = "T";
+            sym = norm_opts.normalize_types ? pool.intern("T") : pool.intern(raw);
         }
         else if (adapter.is_identifier_node(type, field_name))
         {
-            norm = adapter.is_keyword_token(raw) ? std::string(raw) : std::string("V");
+            if (norm_opts.normalize_identifiers && !adapter.is_keyword_token(raw))
+            {
+                sym = pool.intern("V");
+            }
+            else
+            {
+                sym = pool.intern(raw);
+            }
         }
         else if (type == "string_content" || type == "string_fragment" ||
                  type == "escape_sequence" || type == "string_start" || type == "string_end")
         {
-            // Literal fragments inside interpolated template/f-strings normalize to "L"
-            // while still allowing nested ${...} / {...} expressions to emit real tokens.
             if (type == "string_start" || type == "string_end")
             {
                 return;
             }
-            norm = "L";
+            sym = norm_opts.normalize_literals ? pool.intern("L") : pool.intern(raw);
         }
         else
         {
-            norm = std::string(raw);
+            sym = pool.intern(raw);
         }
 
-        out.push_back(Token{std::move(norm), std::string(raw), off, len, sl, sc, el, ec});
+        out.push_back(Token{sym,
+                            static_cast<std::uint32_t>(off),
+                            static_cast<std::uint32_t>(len),
+                            static_cast<std::uint32_t>(sl),
+                            static_cast<std::uint32_t>(sc),
+                            static_cast<std::uint32_t>(el),
+                            static_cast<std::uint32_t>(ec)});
         return;
     }
 
@@ -128,7 +157,9 @@ void walk_tokens_rec(TSNode node,
     {
         TSNode child = ts_node_child(node, i);
         const char* cname = ts_node_field_name_for_child(node, i);
-        walk_tokens_rec(child, cname ? std::string_view(cname) : std::string_view{}, tree, adapter, out);
+        walk_tokens_rec(
+            child, cname ? std::string_view(cname) : std::string_view{},
+            tree, adapter, norm_opts, pool, out);
     }
 }
 
@@ -136,6 +167,7 @@ void walk_ast_rec(TSNode node,
                   std::string_view field_name,
                   const SyntaxTree& tree,
                   const LanguageAdapter& adapter,
+                  SymbolPool& pool,
                   std::vector<AstSymbol>& out)
 {
     if (ts_node_is_null(node))
@@ -155,20 +187,27 @@ void walk_ast_rec(TSNode node,
 
     if (ts_node_is_missing(node))
     {
-        out.push_back(AstSymbol{"AST_MISSING", off, 0, sl, el});
+        out.push_back(AstSymbol{pool.intern("AST_MISSING"),
+                                static_cast<std::uint32_t>(off),
+                                0U,
+                                static_cast<std::uint32_t>(sl),
+                                static_cast<std::uint32_t>(el)});
         return;
     }
     if (ts_node_is_error(node))
     {
-        out.push_back(AstSymbol{"AST_ERROR", off, len, sl, el});
+        out.push_back(AstSymbol{pool.intern("AST_ERROR"),
+                                static_cast<std::uint32_t>(off),
+                                static_cast<std::uint32_t>(len),
+                                static_cast<std::uint32_t>(sl),
+                                static_cast<std::uint32_t>(el)});
         return;
     }
 
-    // Safely unwrap redundant single-operand parentheses: ((x)) -> x while keeping binary tree structure.
     if (is_single_paren_wrapper(node, type))
     {
         TSNode inner = ts_node_named_child(node, 0);
-        walk_ast_rec(inner, field_name, tree, adapter, out);
+        walk_ast_rec(inner, field_name, tree, adapter, pool, out);
         return;
     }
 
@@ -176,7 +215,11 @@ void walk_ast_rec(TSNode node,
     {
         if (len > 0)
         {
-            out.push_back(AstSymbol{"L", off, len, sl, el});
+            out.push_back(AstSymbol{pool.intern("L"),
+                                    static_cast<std::uint32_t>(off),
+                                    static_cast<std::uint32_t>(len),
+                                    static_cast<std::uint32_t>(sl),
+                                    static_cast<std::uint32_t>(el)});
         }
         return;
     }
@@ -185,7 +228,11 @@ void walk_ast_rec(TSNode node,
     {
         if (len > 0)
         {
-            out.push_back(AstSymbol{"N", off, len, sl, el});
+            out.push_back(AstSymbol{pool.intern("N"),
+                                    static_cast<std::uint32_t>(off),
+                                    static_cast<std::uint32_t>(len),
+                                    static_cast<std::uint32_t>(sl),
+                                    static_cast<std::uint32_t>(el)});
         }
         return;
     }
@@ -203,18 +250,18 @@ void walk_ast_rec(TSNode node,
             return;
         }
 
+        std::uint32_t sym = 0;
         if (adapter.is_type_node(type))
         {
-            out.push_back(AstSymbol{"T", off, len, sl, el});
+            sym = pool.intern("T");
         }
         else if (adapter.is_identifier_node(type, field_name))
         {
-            std::string sym = adapter.is_keyword_token(raw) ? std::string(raw) : std::string("V");
-            out.push_back(AstSymbol{std::move(sym), off, len, sl, el});
+            sym = adapter.is_keyword_token(raw) ? pool.intern(raw) : pool.intern("V");
         }
         else if (type == "string_content" || type == "string_fragment" || type == "escape_sequence")
         {
-            out.push_back(AstSymbol{"L", off, len, sl, el});
+            sym = pool.intern("L");
         }
         else if (type == "string_start" || type == "string_end")
         {
@@ -222,27 +269,42 @@ void walk_ast_rec(TSNode node,
         }
         else
         {
-            out.push_back(AstSymbol{std::string(raw), off, len, sl, el});
+            sym = pool.intern(raw);
         }
+
+        out.push_back(AstSymbol{sym,
+                                static_cast<std::uint32_t>(off),
+                                static_cast<std::uint32_t>(len),
+                                static_cast<std::uint32_t>(sl),
+                                static_cast<std::uint32_t>(el)});
         return;
     }
 
     const std::string tag = adapter.canonical_ast_tag(node, type, field_name, tree);
     if (!tag.empty())
     {
-        out.push_back(AstSymbol{"(" + tag, off, len, sl, el});
+        out.push_back(AstSymbol{pool.intern("(" + tag),
+                                static_cast<std::uint32_t>(off),
+                                static_cast<std::uint32_t>(len),
+                                static_cast<std::uint32_t>(sl),
+                                static_cast<std::uint32_t>(el)});
     }
 
     for (uint32_t i = 0; i < child_count; ++i)
     {
         TSNode child = ts_node_child(node, i);
         const char* cname = ts_node_field_name_for_child(node, i);
-        walk_ast_rec(child, cname ? std::string_view(cname) : std::string_view{}, tree, adapter, out);
+        walk_ast_rec(child, cname ? std::string_view(cname) : std::string_view{},
+                     tree, adapter, pool, out);
     }
 
     if (!tag.empty())
     {
-        out.push_back(AstSymbol{")" + tag, off + len, 0, el, el});
+        out.push_back(AstSymbol{pool.intern(")" + tag),
+                                static_cast<std::uint32_t>(off + len),
+                                0U,
+                                static_cast<std::uint32_t>(el),
+                                static_cast<std::uint32_t>(el)});
     }
 }
 
@@ -257,6 +319,42 @@ std::string join_scope(const std::vector<std::string>& scopes)
     return out;
 }
 
+struct FunctionScratch
+{
+    SymbolPool pool;
+    std::vector<Token> raw_tokens;
+    std::vector<Token> kept_tokens;
+    std::vector<AstSymbol> ast_symbols;
+};
+
+void compute_raw_lexeme_digest(std::string_view src,
+                               const std::vector<Token>& kept,
+                               std::uint64_t& out_h1,
+                               std::uint64_t& out_h2) noexcept
+{
+    std::uint64_t h1 = 14695981039346656037ULL;
+    std::uint64_t h2 = 0x9e3779b97f4a7c15ULL;
+    for (const auto& tok : kept)
+    {
+        const std::size_t off = std::min<std::size_t>(tok.offset, src.size());
+        const std::size_t len = std::min<std::size_t>(tok.length, src.size() - off);
+        const std::string_view lex = src.substr(off, len);
+        for (char c : lex)
+        {
+            const std::uint64_t uc = static_cast<std::uint64_t>(static_cast<unsigned char>(c));
+            h1 ^= uc;
+            h1 *= 1099511628211ULL;
+            h2 = hash::splitmix64(h2 ^ (uc + 0x517cc1b727220a95ULL));
+        }
+        // Token separator prevents ["ab", "c"] matching ["a", "bc"].
+        h1 ^= 0xFFULL;
+        h1 *= 1099511628211ULL;
+        h2 = hash::splitmix64(h2 ^ static_cast<std::uint64_t>(lex.size() + 17));
+    }
+    out_h1 = hash::splitmix64(h1 ^ kept.size());
+    out_h2 = hash::splitmix64(h2 ^ (kept.size() * 0xbf58476d1ce4e5b9ULL));
+}
+
 void walk_functions_rec(TSNode node,
                         const SyntaxTree& tree,
                         const LanguageAdapter& adapter,
@@ -264,6 +362,7 @@ void walk_functions_rec(TSNode node,
                         std::size_t window,
                         const normalization::NormalizationOptions& norm_opts,
                         std::vector<std::string>& scope_stack,
+                        FunctionScratch& scratch,
                         std::vector<FunctionUnit>& out)
 {
     if (ts_node_is_null(node))
@@ -280,10 +379,9 @@ void walk_functions_rec(TSNode node,
 
     FunctionUnit meta;
     TSNode body{};
-    bool is_fn = adapter.extract_function_metadata(
+    const bool is_fn = adapter.extract_function_metadata(
         node, type, tree, join_scope(scope_stack), meta, body);
 
-    std::string fn_scope;
     if (is_fn)
     {
         const auto [off, len] = tree.node_byte_span(node);
@@ -295,55 +393,49 @@ void walk_functions_rec(TSNode node,
         meta.end_line = el;
         meta.has_syntax_error = ts_node_has_error(node);
 
-        // Tokenize and canonicalize AST across the full function definition node
-        // (preserving parameter count, modifiers, and body structure).
-        auto toks = adapter.extract_tokens(tree, node);
-        std::vector<std::string> norm_texts;
-        norm_texts.reserve(toks.size());
-        for (const auto& t : toks)
-        {
-            norm_texts.push_back(t.text);
-        }
+        scratch.raw_tokens.clear();
+        walk_tokens_rec(node, {}, tree, adapter, norm_opts, scratch.pool, scratch.raw_tokens);
+
         normalization::NormalizationStats dummy_stats{};
-        const auto mask = normalization::keep_mask(norm_texts, norm_opts, dummy_stats);
-        for (std::size_t i = 0; i < toks.size(); ++i)
+        const auto mask = normalization::keep_mask(scratch.raw_tokens, scratch.pool, norm_opts, dummy_stats);
+        scratch.kept_tokens.clear();
+        for (std::size_t i = 0; i < scratch.raw_tokens.size(); ++i)
         {
             if (mask[i] != 0)
             {
-                meta.tokens.push_back(toks[i].text);
-                meta.raw_tokens.push_back(toks[i].raw_text);
+                scratch.kept_tokens.push_back(scratch.raw_tokens[i]);
             }
         }
+        meta.token_count = scratch.kept_tokens.size();
+        compute_raw_lexeme_digest(
+            tree.source(), scratch.kept_tokens, meta.raw_lexeme_hash1, meta.raw_lexeme_hash2);
 
-        auto ast = adapter.extract_canonical_ast(tree, node);
-        meta.ast_symbols.reserve(ast.size());
-        for (const auto& a : ast)
+        if (!scratch.kept_tokens.empty())
         {
-            meta.ast_symbols.push_back(a.symbol);
+            auto tfp = fingerprint::build_fingerprints_compact(
+                scratch.kept_tokens, scratch.pool, k, window, 0);
+            meta.token_fingerprints = std::move(tfp.set.data);
         }
 
-        if (!meta.tokens.empty())
+        scratch.ast_symbols.clear();
+        walk_ast_rec(node, {}, tree, adapter, scratch.pool, scratch.ast_symbols);
+        if (!scratch.ast_symbols.empty())
         {
-            auto tfp = fingerprint::build_fingerprints(meta.tokens, k, window, 0);
-            meta.token_fingerprints.assign(tfp.set.begin(), tfp.set.end());
-            std::sort(meta.token_fingerprints.begin(), meta.token_fingerprints.end());
-        }
-        if (!meta.ast_symbols.empty())
-        {
-            auto afp = fingerprint::build_fingerprints(meta.ast_symbols, k, window, 0x415354ULL);
-            meta.ast_fingerprints.assign(afp.set.begin(), afp.set.end());
-            std::sort(meta.ast_fingerprints.begin(), meta.ast_fingerprints.end());
+            auto afp = fingerprint::build_fingerprints_compact(
+                scratch.ast_symbols, scratch.pool, k, window, fingerprint::kAstDomainTag);
+            meta.ast_fingerprints = std::move(afp.set.data);
         }
 
-        out.push_back(meta);
-        fn_scope = meta.name.empty() ? "<anonymous>" : meta.name;
+        const std::string fn_scope = meta.name.empty() ? "<anonymous>" : meta.name;
+        out.push_back(std::move(meta));
         scope_stack.push_back(fn_scope);
     }
 
     const uint32_t child_count = ts_node_child_count(node);
     for (uint32_t i = 0; i < child_count; ++i)
     {
-        walk_functions_rec(ts_node_child(node, i), tree, adapter, k, window, norm_opts, scope_stack, out);
+        walk_functions_rec(ts_node_child(node, i), tree, adapter, k, window,
+                           norm_opts, scope_stack, scratch, out);
     }
 
     if (is_fn)
@@ -358,25 +450,32 @@ void walk_functions_rec(TSNode node,
 
 } // namespace
 
-std::vector<Token> LanguageAdapter::extract_tokens(const SyntaxTree& tree, TSNode root) const
+std::vector<Token> LanguageAdapter::extract_tokens(
+    const SyntaxTree& tree,
+    TSNode root,
+    SymbolPool& pool,
+    const normalization::NormalizationOptions& norm_opts) const
 {
     std::vector<Token> tokens;
     if (!tree.valid() || ts_node_is_null(root))
     {
         return tokens;
     }
-    walk_tokens_rec(root, {}, tree, *this, tokens);
+    walk_tokens_rec(root, {}, tree, *this, norm_opts, pool, tokens);
     return tokens;
 }
 
-std::vector<AstSymbol> LanguageAdapter::extract_canonical_ast(const SyntaxTree& tree, TSNode root) const
+std::vector<AstSymbol> LanguageAdapter::extract_canonical_ast(
+    const SyntaxTree& tree,
+    TSNode root,
+    SymbolPool& pool) const
 {
     std::vector<AstSymbol> ast;
     if (!tree.valid() || ts_node_is_null(root))
     {
         return ast;
     }
-    walk_ast_rec(root, {}, tree, *this, ast);
+    walk_ast_rec(root, {}, tree, *this, pool, ast);
     return ast;
 }
 
@@ -392,7 +491,8 @@ std::vector<FunctionUnit> LanguageAdapter::extract_functions(
         return out;
     }
     std::vector<std::string> scope_stack;
-    walk_functions_rec(tree.root_node(), tree, *this, k, window, norm_opts, scope_stack, out);
+    FunctionScratch scratch;
+    walk_functions_rec(tree.root_node(), tree, *this, k, window, norm_opts, scope_stack, scratch, out);
     return out;
 }
 

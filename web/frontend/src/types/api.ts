@@ -105,6 +105,7 @@ export interface MatchedRegion {
   matched_tokens: number;
   exact_lexical_match: boolean;
   anchor_count: number;
+  evidence_channel?: string;
 }
 
 export interface MatchPair {
@@ -128,6 +129,9 @@ export interface MatchPair {
   matched_tokens_b: number;
   coverage_a: number;
   coverage_b: number;
+  containment_a?: number;
+  containment_b?: number;
+  max_containment?: number;
   longest_region_tokens: number;
   region_count: number;
   matched_function_count: number;

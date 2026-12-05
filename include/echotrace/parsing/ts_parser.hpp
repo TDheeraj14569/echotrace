@@ -20,26 +20,34 @@ namespace echotrace::parsing
 /// Returns nullptr for ParserGrammar::Unknown.
 const TSLanguage* get_ts_language(ParserGrammar grammar) noexcept;
 
-/// RAII wrapper around a parsed Tree-sitter syntax tree, preserving the
-/// original UTF-8 source buffer, BOM offset, line index, and parse diagnostics.
+/// RAII wrapper around a parsed Tree-sitter syntax tree, preserving source view,
+/// BOM offset, line index, and parse diagnostics.
 class SyntaxTree
 {
 public:
     SyntaxTree() = default;
 
-    /// Parse [source] using [grammar]. Never returns null on valid grammar;
-    /// syntax errors inside [source] are captured in status() and diagnostics().
+    /// Parse [source] owning an internal source copy and LineIndex (standalone callers/tests).
     static SyntaxTree parse(std::string_view source, ParserGrammar grammar);
+
+    /// Zero-copy parse borrowing an external caller-owned buffer and prebuilt LineIndex
+    /// (must outlive SyntaxTree; used by parse_source to eliminate duplicate multi-MB copies).
+    static SyntaxTree parse_borrowed(std::string_view source,
+                                     ParserGrammar grammar,
+                                     const text::LineIndex& shared_line_index);
 
     bool valid() const noexcept { return tree_ != nullptr; }
     TSNode root_node() const noexcept;
 
-    std::string_view source() const noexcept { return source_; }
+    std::string_view source() const noexcept { return view_; }
     std::size_t bom_offset() const noexcept { return bom_offset_; }
     ParserGrammar grammar() const noexcept { return grammar_; }
     ParseStatus status() const noexcept { return status_; }
     const std::vector<ParseDiagnostic>& diagnostics() const noexcept { return diagnostics_; }
-    const text::LineIndex& line_index() const noexcept { return line_index_; }
+    const text::LineIndex& line_index() const noexcept
+    {
+        return borrowed_line_index_ ? *borrowed_line_index_ : owned_line_index_;
+    }
 
     /// Slice original source text for [node] accounting for UTF-8 BOM offset.
     std::string_view node_text(TSNode node) const noexcept;
@@ -63,11 +71,15 @@ private:
         }
     };
 
-    std::string source_;
+    static void parse_impl(std::string_view src_view, ParserGrammar grammar, SyntaxTree& result);
+
+    std::string owned_source_;
+    std::string_view view_;
     std::size_t bom_offset_ = 0;
     ParserGrammar grammar_ = ParserGrammar::Unknown;
     ParseStatus status_ = ParseStatus::Empty;
-    text::LineIndex line_index_;
+    text::LineIndex owned_line_index_;
+    const text::LineIndex* borrowed_line_index_ = nullptr;
     std::vector<ParseDiagnostic> diagnostics_;
     std::unique_ptr<TSTree, TreeDeleter> tree_;
 };

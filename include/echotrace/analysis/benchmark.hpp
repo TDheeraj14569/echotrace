@@ -16,6 +16,8 @@ struct BenchmarkConfig
 {
     std::size_t files = 40;
     std::size_t lines_per_file = 60;
+    std::size_t k = 5;
+    std::size_t window = 4;
     std::uint64_t seed = 42;
     std::size_t threads = 0; // 0 = auto
     double detection_threshold = 35.0;

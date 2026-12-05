@@ -4,8 +4,10 @@ import { App } from '../App';
 import { RelationshipGraph } from '../components/RelationshipGraph';
 import { SimilarityMatrix } from '../components/SimilarityMatrix';
 import { SourceCompare } from '../components/SourceCompare';
+import { HistoryPage } from '../pages/HistoryPage';
 import { ResultsPage } from '../pages/ResultsPage';
 import { WorkspacePage } from '../pages/WorkspacePage';
+import { metricAccuracyClass } from '../utils/format';
 import type {
   AnalysisResultPayload,
   CloneGraph,
@@ -687,5 +689,189 @@ describe('EchoTrace Frontend Components', () => {
     const toggleBtn = screen.getByRole('button', { name: /Switch to light theme/i });
     fireEvent.click(toggleBtn);
     expect(document.documentElement.getAttribute('data-theme')).toBe('light');
+  });
+
+  it('SimilarityMatrix handles empty lists, pagination at 21 files, diagonal evidence, and pruned indicators', () => {
+    const { rerender } = render(
+      <SimilarityMatrix files={[]} matches={[]} onSelectMatch={() => {}} />
+    );
+    expect(screen.getByText(/No submission files found/i)).toBeInTheDocument();
+
+    const makeFile = (idx: number, low = false): JobFileSummary => ({
+      fileId: `f_${idx}`,
+      engineId: idx,
+      role: 'submission',
+      displayPath: `file_${String(idx).padStart(2, '0')}.cpp`,
+      language: 'C++',
+      sizeBytes: 50,
+      sha256: `h_${idx}`,
+      parseStatus: 'complete',
+      evidenceStatus: low ? 'insufficient_evidence' : 'sufficient',
+      tokens: low ? 1 : 20,
+      astSymbols: low ? 1 : 18,
+      fingerprints: low ? 0 : 12,
+      baselineSuppressedToken: 0,
+      baselineSuppressedAst: 0,
+      functionsExtracted: 1,
+      hasSyntaxErrors: false,
+      diagnostics: [],
+    });
+
+    const files21 = Array.from({ length: 21 }, (_, idx) => makeFile(idx, idx === 0));
+    rerender(
+      <SimilarityMatrix
+        files={files21}
+        matches={[]}
+        onSelectMatch={() => {}}
+        threshold={0}
+        mode="indexed"
+        prunedPairs={5}
+      />
+    );
+    expect(screen.getByText('R 1/2')).toBeInTheDocument();
+    expect(screen.getAllByText('—').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText('Pruned').length).toBeGreaterThan(0);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next Rows' }));
+    expect(screen.getByText('R 2/2')).toBeInTheDocument();
+    expect(screen.getByText('file_20.cpp')).toBeInTheDocument();
+  });
+
+  it('WorkspacePage preserves duplicate filenames across multiple drops and retries start without re-uploading', async () => {
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url.endsWith('/api/upload')) {
+        return new Response(
+          JSON.stringify({
+            jobId: '44444444-4444-4444-8444-444444444444',
+            name: 'Retry Job',
+            status: 'pending',
+            filesCount: 2,
+            baselineCount: 0,
+          }),
+          { status: 201 }
+        );
+      }
+      if (url.includes('/start')) {
+        const startCalls = fetchMock.mock.calls.filter(([u]) => String(u).includes('/start')).length;
+        if (startCalls === 1) {
+          return new Response(JSON.stringify({ error: 'Queue temporarily busy' }), { status: 503 });
+        }
+        return new Response(
+          JSON.stringify({
+            jobId: '44444444-4444-4444-8444-444444444444',
+            status: 'pending',
+            stage: 'queued',
+          }),
+          { status: 202 }
+        );
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const onStarted = vi.fn();
+    render(<WorkspacePage onJobStarted={onStarted} />);
+
+    const subInput = screen.getByLabelText('Select submission files');
+    fireEvent.change(subInput, {
+      target: { files: [new File(['int a(){return 1;}'], 'dup.cpp', { type: 'text/plain' })] },
+    });
+    fireEvent.change(subInput, {
+      target: { files: [new File(['int b(){return 2;}'], 'dup.cpp', { type: 'text/plain' })] },
+    });
+
+    expect(screen.getByText('dup.cpp')).toBeInTheDocument();
+    expect(screen.getByText('dup (2).cpp')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Start Analysis/i }));
+    const retryBtn = await screen.findByRole('button', { name: /Retry Start Analysis/i });
+    expect(screen.getByRole('alert')).toHaveTextContent(/44444444-4444-4444-8444-444444444444/);
+
+    fireEvent.click(retryBtn);
+    await waitFor(() => {
+      expect(onStarted).toHaveBeenCalledWith('44444444-4444-4444-8444-444444444444');
+    });
+    expect(fetchMock.mock.calls.filter(([u]) => String(u).endsWith('/api/upload')).length).toBe(1);
+    expect(fetchMock.mock.calls.filter(([u]) => String(u).includes('/start')).length).toBe(2);
+  });
+
+  it('RelationshipGraph enforces strict intra-cluster edges and metricAccuracyClass reverses clone severity colors', () => {
+    const graph2: CloneGraph = {
+      summary: {
+        node_count: 3,
+        edge_count: 2,
+        component_count: 1,
+        cluster_count: 2,
+        isolated_files: 0,
+        avg_edge_similarity: 60,
+        strongest_similarity: 90,
+        modularity: 0.4,
+      },
+      nodes: [
+        { id: 0, fileId: '0', path: 'a.cpp', language: 'C++', parse_status: 'complete', evidence_status: 'sufficient', token_count: 20, fingerprint_count: 10, degree: 2, degree_centrality: 1, weighted_degree: 100, normalized_weighted_degree: 1, component_id: 0, cluster_id: 0, isolated: false },
+        { id: 1, fileId: '1', path: 'b.cpp', language: 'C++', parse_status: 'complete', evidence_status: 'sufficient', token_count: 20, fingerprint_count: 10, degree: 1, degree_centrality: 0.5, weighted_degree: 90, normalized_weighted_degree: 0.9, component_id: 0, cluster_id: 0, isolated: false },
+        { id: 2, fileId: '2', path: 'c.cpp', language: 'C++', parse_status: 'complete', evidence_status: 'sufficient', token_count: 20, fingerprint_count: 10, degree: 1, degree_centrality: 0.5, weighted_degree: 30, normalized_weighted_degree: 0.3, component_id: 0, cluster_id: 1, isolated: false },
+      ],
+      edges: [
+        { source: 0, target: 1, source_path: 'a.cpp', target_path: 'b.cpp', similarity: 90, token_similarity: 90, ast_similarity: 90, weighted_similarity: 90, shared_fingerprints: 10, region_count: 1, coverage_a: 90, coverage_b: 90, clone_type: 'Type 2' },
+        { source: 0, target: 2, source_path: 'a.cpp', target_path: 'c.cpp', similarity: 30, token_similarity: 30, ast_similarity: 30, weighted_similarity: 30, shared_fingerprints: 2, region_count: 1, coverage_a: 30, coverage_b: 30, clone_type: 'Type 3' },
+      ],
+      clusters: [
+        { cluster_id: 0, node_count: 2, edge_count: 1, avg_similarity: 90, strongest_similarity: 90, density: 1, node_ids: [0, 1] },
+        { cluster_id: 1, node_count: 1, edge_count: 0, avg_similarity: 0, strongest_similarity: 0, density: 0, node_ids: [2] },
+      ],
+    };
+
+    render(<RelationshipGraph graph={graph2} matches={[]} onSelectMatch={() => {}} theme="light" />);
+    const clusterSelect = screen.getByLabelText(/Filter by cluster/i);
+    fireEvent.change(clusterSelect, { target: { value: '0' } });
+    // c.cpp belongs to cluster 1 -> must NOT appear in filtered cluster 0, and inter-cluster edge (0,2) must be dropped!
+    expect(screen.queryByText('c.cpp')).not.toBeInTheDocument();
+    expect(screen.getByText(/Edges shown: 1/i)).toBeInTheDocument();
+
+    expect(metricAccuracyClass(95)).toBe('pct-low');
+    expect(metricAccuracyClass(65)).toBe('pct-mid');
+    expect(metricAccuracyClass(35)).toBe('pct-high');
+  });
+
+  it('HistoryPage uses server-side pagination/status filter and catches export errors cleanly', async () => {
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url.includes('/export')) {
+        return new Response(JSON.stringify({ error: 'Export unavailable' }), { status: 500 });
+      }
+      return new Response(
+        JSON.stringify({
+          total: 25,
+          items: [
+            {
+              id: '55555555-5555-4555-8555-555555555555',
+              name: 'Server Paged Job',
+              status: 'completed',
+              stage: 'done',
+              filesCount: 4,
+              baselineCount: 0,
+              config: { k: 5, window: 4, threshold: 0, topN: 0, threads: 0, mode: 'indexed', similarityMode: 'hybrid', weightToken: 0.5, weightAst: 0.5, normalize: true, headerLanguage: 'c' },
+              summary: { highest_similarity: 85, matches_above_threshold: 2 },
+              error: null,
+              createdAt: '2026-12-01T10:00:00Z',
+              startedAt: '2026-12-01T10:00:01Z',
+              completedAt: '2026-12-01T10:00:02Z',
+              updatedAt: '2026-12-01T10:00:02Z',
+            },
+          ],
+        }),
+        { status: 200 }
+      );
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<HistoryPage onOpenJob={() => {}} />);
+    expect(await screen.findByText('Server Paged Job')).toBeInTheDocument();
+    expect(screen.getByText('Page 1 / 2')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'JSON' }));
+    await waitFor(() => {
+      expect(screen.getByText(/Export unavailable/i)).toBeInTheDocument();
+    });
   });
 });

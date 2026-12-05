@@ -1,15 +1,33 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const express = require('express');
-const { HttpError, validateExportFormat } = require('../validation');
+const { HttpError, validateExportFormat, validateListJobsQuery } = require('../validation');
 const { assertValidUuid, assertValidFileId } = require('../middleware/security');
 
 function isPathInside(parentDir, targetPath) {
-  const base = path.resolve(parentDir);
-  const resolved = path.resolve(targetPath);
-  const baseNorm = process.platform === 'win32' ? base.toLowerCase() : base;
-  const targetNorm = process.platform === 'win32' ? resolved.toLowerCase() : resolved;
-  return targetNorm === baseNorm || targetNorm.startsWith(baseNorm + path.sep);
+  const baseLex = path.resolve(parentDir);
+  const targetLex = path.resolve(targetPath);
+  const baseNormLex = process.platform === 'win32' ? baseLex.toLowerCase() : baseLex;
+  const targetNormLex = process.platform === 'win32' ? targetLex.toLowerCase() : targetLex;
+
+  if (targetNormLex !== baseNormLex && !targetNormLex.startsWith(baseNormLex + path.sep)) {
+    return false;
+  }
+
+  // When paths exist on disk, verify symlink-resolved real paths also stay confined inside parentDir.
+  if (fs.existsSync(baseLex) && fs.existsSync(targetLex)) {
+    try {
+      const baseReal = fs.realpathSync(baseLex);
+      const targetReal = fs.realpathSync(targetLex);
+      const bNorm = process.platform === 'win32' ? baseReal.toLowerCase() : baseReal;
+      const tNorm = process.platform === 'win32' ? targetReal.toLowerCase() : targetReal;
+      return tNorm === bNorm || tNorm.startsWith(bNorm + path.sep);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  return true;
 }
 
 function buildApiResultPayload(job, dbFiles, report) {
@@ -106,13 +124,10 @@ function createResultsRouter(store, engine) {
 
   router.get('/', (req, res, next) => {
     try {
-      const limit = req.query.limit !== undefined ? Number(req.query.limit) : 50;
-      const offset = req.query.offset !== undefined ? Number(req.query.offset) : 0;
-      const status = typeof req.query.status === 'string' ? req.query.status.trim().toLowerCase() : '';
-
+      const { limit, offset, status } = validateListJobsQuery(req.query);
       const rows = store.listJobs({ limit, offset, status });
       res.json({
-        total: store.countJobs(),
+        total: store.countJobs({ status }),
         items: rows.map((r) => ({
           id: r.id,
           name: r.name,

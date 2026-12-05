@@ -179,4 +179,45 @@ test('Validation sanitizes paths, disambiguates duplicates, and rejects bad conf
 
   assert.equal(isPathInside('/tmp/job1', '/tmp/job1/submissions/a.cpp'), true);
   assert.equal(isPathInside('/tmp/job1', '/tmp/job1/../job2/a.cpp'), false);
+  assert.throws(() => sanitizeDisplayPath(`${'a/'.repeat(135)}main.cpp`), /maximum length/i);
+
+  // Store queued vs uploaded recovery, filtered countJobs, retention purge, and idempotent close()
+  const dir2 = makeTempDir('echotrace-ret-');
+  const db2 = createSqliteStore(path.join(dir2, 'ret.sqlite'));
+  try {
+    const oldTs = '2020-01-01T00:00:00.000Z';
+    const recentTs = new Date().toISOString();
+    const idOldDone = crypto.randomUUID();
+    const idQueued = crypto.randomUUID();
+    const idUploaded = crypto.randomUUID();
+    db2.createJobWithFiles({
+      id: idOldDone, name: 'Old', status: 'completed', stage: 'done', config_json: '{}',
+      manifest_path: null, storage_dir: dir2, created_at: oldTs, updated_at: oldTs,
+    }, []);
+    db2.createJobWithFiles({
+      id: idQueued, name: 'Queued', status: 'pending', stage: 'queued', config_json: '{}',
+      manifest_path: null, storage_dir: dir2, created_at: oldTs, updated_at: oldTs,
+    }, []);
+    db2.createJobWithFiles({
+      id: idUploaded, name: 'Uploaded', status: 'pending', stage: 'uploaded', config_json: '{}',
+      manifest_path: null, storage_dir: dir2, created_at: recentTs, updated_at: recentTs,
+    }, []);
+
+    assert.equal(db2.countJobs(), 3);
+    assert.equal(db2.countJobs({ status: 'completed' }), 1);
+    assert.equal(db2.countJobs({ status: 'pending' }), 2);
+    assert.deepEqual(db2.listInterruptedQueuedJobIds(), [idQueued]);
+
+    const expired = db2.purgeExpiredJobs('2025-01-01T00:00:00.000Z');
+    assert.equal(expired.length, 1);
+    assert.equal(expired[0].id, idOldDone);
+    // Pending jobs must never be purged even if oldTs
+    assert.equal(db2.countJobs(), 2);
+
+    db2.close();
+    db2.close(); // Idempotent double-close check
+  } finally {
+    db2.close();
+    fs.rmSync(dir2, { recursive: true, force: true });
+  }
 });

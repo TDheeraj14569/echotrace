@@ -244,8 +244,8 @@ CloneGraph build_clone_graph(const std::vector<ParsedSource>& sources,
         node.parse_status = sources[i].parse_status;
         node.evidence_status = sources[i].evidence_status;
         node.token_count = sources[i].tokens.size();
-        node.fingerprint_count = sources[i].effective_token_fp.set.size() +
-                                 sources[i].effective_ast_fp.set.size();
+        node.fingerprint_count = sources[i].effective_token_fp().set.size() +
+                                 sources[i].effective_ast_fp().set.size();
     }
 
     // Deduplicate and filter valid undirected edges.

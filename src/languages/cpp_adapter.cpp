@@ -95,6 +95,9 @@ public:
                                   std::string_view field_name,
                                   const SyntaxTree& tree) const override
     {
+        if (node_type == "pointer_declarator") return "PTR_DECL";
+        if (node_type == "function_declarator") return "FN_DECL";
+        if (node_type == "parenthesized_declarator") return "PAREN_DECL";
         if (node_type == "template_declaration") return "TEMPLATE";
         if (node_type == "namespace_definition") return "NAMESPACE";
         if (node_type == "new_expression") return "NEW";

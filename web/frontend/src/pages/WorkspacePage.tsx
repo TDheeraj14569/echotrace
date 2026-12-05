@@ -22,28 +22,50 @@ const DEFAULT_CONFIG: AnalysisConfig = {
   headerLanguage: 'c',
 };
 
+function disambiguateLocalPath(candidate: string, used: Set<string>): string {
+  if (!used.has(candidate)) {
+    used.add(candidate);
+    return candidate;
+  }
+  const slash = candidate.lastIndexOf('/');
+  const dir = slash >= 0 ? candidate.slice(0, slash) : '';
+  const baseWithExt = slash >= 0 ? candidate.slice(slash + 1) : candidate;
+  const dot = baseWithExt.lastIndexOf('.');
+  const base = dot >= 0 ? baseWithExt.slice(0, dot) : baseWithExt;
+  const ext = dot >= 0 ? baseWithExt.slice(dot) : '';
+  let n = 2;
+  while (true) {
+    const nextName = `${base} (${n})${ext}`;
+    const nextPath = dir ? `${dir}/${nextName}` : nextName;
+    if (!used.has(nextPath)) {
+      used.add(nextPath);
+      return nextPath;
+    }
+    n += 1;
+  }
+}
+
 function mergeUploadedFiles(
   existing: UploadEntry[],
   incoming: FileList | File[],
   headerLanguage: HeaderLanguage
 ): { next: UploadEntry[]; rejected: string[] } {
-  const byPath = new Map<string, UploadEntry>();
-  for (const item of existing) {
-    byPath.set(item.displayPath, item);
-  }
+  const used = new Set(existing.map((e) => e.displayPath));
+  const merged = [...existing];
   const rejected: string[] = [];
 
   for (const file of Array.from(incoming)) {
     const rel = (file as File & { webkitRelativePath?: string }).webkitRelativePath;
-    const displayPath = (rel && rel.trim()) ? rel.replace(/\\/g, '/') : file.name;
-    if (!detectExtensionLanguage(displayPath, headerLanguage)) {
-      rejected.push(displayPath);
+    const rawPath = (rel && rel.trim()) ? rel.replace(/\\/g, '/') : file.name;
+    if (!detectExtensionLanguage(rawPath, headerLanguage)) {
+      rejected.push(rawPath);
       continue;
     }
-    byPath.set(displayPath, { file, displayPath });
+    const displayPath = disambiguateLocalPath(rawPath, used);
+    merged.push({ file, displayPath });
   }
 
-  return { next: Array.from(byPath.values()), rejected };
+  return { next: merged, rejected };
 }
 
 export function WorkspacePage({ onJobStarted }: WorkspacePageProps) {
@@ -56,6 +78,7 @@ export function WorkspacePage({ onJobStarted }: WorkspacePageProps) {
   const [rejectedFiles, setRejectedFiles] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [pendingJobId, setPendingJobId] = useState<string | null>(null);
 
   const handleFilesAdded = (
     incoming: FileList | null,
@@ -63,6 +86,7 @@ export function WorkspacePage({ onJobStarted }: WorkspacePageProps) {
   ) => {
     if (!incoming || incoming.length === 0) return;
     setError(null);
+    setPendingJobId(null);
     if (target === 'submission') {
       const { next, rejected } = mergeUploadedFiles(
         submissions,
@@ -108,17 +132,28 @@ export function WorkspacePage({ onJobStarted }: WorkspacePageProps) {
     }
 
     setSubmitting(true);
+    let currentJobId = pendingJobId;
     try {
-      const up = await uploadWorkspace({
-        name: jobName,
-        submissions,
-        baseline,
-        config,
-      });
-      await startAnalysis(up.jobId, config);
-      onJobStarted(up.jobId);
+      if (!currentJobId) {
+        const up = await uploadWorkspace({
+          name: jobName,
+          submissions,
+          baseline,
+          config,
+        });
+        currentJobId = up.jobId;
+        setPendingJobId(currentJobId);
+      }
+      await startAnalysis(currentJobId, config);
+      setPendingJobId(null);
+      onJobStarted(currentJobId);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Upload or analysis launch failed.');
+      const msg = err instanceof Error ? err.message : 'Upload or analysis launch failed.';
+      setError(
+        currentJobId
+          ? `Upload saved (job ${currentJobId}); start failed: ${msg}`
+          : msg
+      );
       setSubmitting(false);
     }
   };
@@ -140,7 +175,15 @@ export function WorkspacePage({ onJobStarted }: WorkspacePageProps) {
             onClick={handleStart}
           >
             <Play size={15} />
-            <span>{submitting ? 'Uploading & Starting...' : 'Start Analysis'}</span>
+            <span>
+              {submitting
+                ? pendingJobId
+                  ? 'Retrying Start...'
+                  : 'Uploading & Starting...'
+                : pendingJobId
+                  ? 'Retry Start Analysis'
+                  : 'Start Analysis'}
+            </span>
           </button>
         </div>
 
@@ -187,7 +230,10 @@ export function WorkspacePage({ onJobStarted }: WorkspacePageProps) {
               <button
                 type="button"
                 className="btn btn-sm"
-                onClick={() => setSubmissions([])}
+                onClick={() => {
+                  setSubmissions([]);
+                  setPendingJobId(null);
+                }}
               >
                 <Trash2 size={13} />
                 <span>Clear</span>
@@ -262,11 +308,12 @@ export function WorkspacePage({ onJobStarted }: WorkspacePageProps) {
                       type="button"
                       className="btn btn-sm"
                       aria-label={`Remove ${item.displayPath}`}
-                      onClick={() =>
+                      onClick={() => {
                         setSubmissions((prev) =>
                           prev.filter((x) => x.displayPath !== item.displayPath)
-                        )
-                      }
+                        );
+                        setPendingJobId(null);
+                      }}
                     >
                       ×
                     </button>
@@ -291,7 +338,10 @@ export function WorkspacePage({ onJobStarted }: WorkspacePageProps) {
               <button
                 type="button"
                 className="btn btn-sm"
-                onClick={() => setBaseline([])}
+                onClick={() => {
+                  setBaseline([]);
+                  setPendingJobId(null);
+                }}
               >
                 <Trash2 size={13} />
                 <span>Clear</span>
@@ -363,11 +413,12 @@ export function WorkspacePage({ onJobStarted }: WorkspacePageProps) {
                       type="button"
                       className="btn btn-sm"
                       aria-label={`Remove baseline ${item.displayPath}`}
-                      onClick={() =>
+                      onClick={() => {
                         setBaseline((prev) =>
                           prev.filter((x) => x.displayPath !== item.displayPath)
-                        )
-                      }
+                        );
+                        setPendingJobId(null);
+                      }}
                     >
                       ×
                     </button>

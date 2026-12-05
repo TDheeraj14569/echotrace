@@ -75,3 +75,41 @@ TEST(BenchmarkSuiteSeededQualityAndPerformance)
     ASSERT_EQ(bjson["quality"]["tp"].get<std::size_t>(), r1.overall.tp);
     ASSERT_FALSE(bjson["performance"].empty());
 }
+
+TEST(CsvFormulaInjectionMitigationAndBenchmarkSeedAndParams)
+{
+    std::vector<ParsedSource> srcs;
+    srcs.push_back(parse_source("int main() { return 0; }", Language::Cpp, "=cmd|'/C calc'!A0.cpp"));
+    srcs.push_back(parse_source("int main() { return 0; }", Language::Cpp, "+evil.cpp"));
+
+    analysis::AnalysisOptions opts;
+    opts.mode = analysis::ComparisonMode::Exhaustive;
+    opts.threshold = 0.0;
+    auto res = analysis::analyze(std::move(srcs), opts);
+
+    reporting::ReportMeta meta;
+    meta.root = "formula_test";
+    meta.timestamp = "2026-12-05T00:00:00Z";
+    const std::string csv = reporting::render_csv(res, meta);
+    ASSERT_TRUE(csv.find("\"'=cmd") != std::string::npos);
+    ASSERT_TRUE(csv.find("\"'+evil.cpp\"") != std::string::npos);
+
+    analysis::BenchmarkConfig c1;
+    c1.files = 60;
+    c1.k = 4;
+    c1.window = 3;
+    c1.seed = 7;
+    c1.detection_threshold = 0.0;
+
+    analysis::BenchmarkConfig c2 = c1;
+    c2.seed = 99;
+
+    const auto r1 = analysis::run_benchmark_suite(c1);
+    const auto r2 = analysis::run_benchmark_suite(c2);
+    ASSERT_EQ(r1.config.k, static_cast<std::size_t>(4));
+    ASSERT_EQ(r1.config.window, static_cast<std::size_t>(3));
+    ASSERT_EQ(r1.config.detection_threshold, 0.0);
+    // At threshold=0, every positive pair must be detected (fn == 0).
+    ASSERT_EQ(r1.overall.fn, static_cast<std::size_t>(0));
+    ASSERT_NE(r1.total_source_bytes, r2.total_source_bytes);
+}

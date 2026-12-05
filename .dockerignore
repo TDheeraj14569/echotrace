@@ -17,3 +17,7 @@ web/frontend/dist/
 test_20_cpp_files/
 test_scenarios/
 generate_*
+test.c
+*.zip
+.env*
+web/frontend/coverage/

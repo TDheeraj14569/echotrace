@@ -22,6 +22,12 @@ export function similarityBadgeClass(val: number): 'badge-high' | 'badge-mid' | 
   return 'badge-low';
 }
 
+export function metricAccuracyClass(pct: number): 'pct-high' | 'pct-mid' | 'pct-low' {
+  if (pct >= 80) return 'pct-low';
+  if (pct >= 50) return 'pct-mid';
+  return 'pct-high';
+}
+
 export function formatDateTime(iso: string | null | undefined): string {
   if (!iso) return '—';
   const d = new Date(iso);

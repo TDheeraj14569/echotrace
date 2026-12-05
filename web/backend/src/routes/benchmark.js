@@ -1,12 +1,12 @@
 const express = require('express');
-const { validateBenchmarkConfig } = require('../validation');
+const { validateBenchmarkConfig, validatePositiveQueryLimit } = require('../validation');
 
 function createBenchmarkRouter(store, engine) {
   const router = express.Router();
 
   router.get('/', (req, res, next) => {
     try {
-      const limit = req.query.limit !== undefined ? Number(req.query.limit) : 10;
+      const limit = validatePositiveQueryLimit(req.query.limit, 'limit', 10, 50);
       res.json({
         items: store.listBenchmarks(limit),
       });

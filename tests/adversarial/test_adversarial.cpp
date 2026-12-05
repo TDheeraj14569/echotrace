@@ -106,7 +106,7 @@ TEST(AdversarialUnterminatedStringsInvalidEncodingAndUnusualWhitespace)
                               "}\r\n";
     auto d_mix = parse_source(mixed, Language::Cpp, "mixed.cpp");
     ASSERT_EQ(static_cast<int>(d_mix.parse_status), static_cast<int>(ParseStatus::Complete));
-    for (const auto& t : d_mix.token_spans)
+    for (const auto& t : d_mix.tokens)
     {
         ASSERT_LE(t.offset + t.length, d_mix.source.size());
     }
@@ -180,4 +180,67 @@ TEST(AdversarialDeterministicFuzzMultiLanguageStability)
         ASSERT_EQ(r1.matches[i].rhs, r2.matches[i].rhs);
         ASSERT_NEAR(r1.matches[i].similarity, r2.matches[i].similarity, 1e-9);
     }
+}
+
+TEST(AdversarialOversizedFileLimitCaseInsensitiveIgnoreAndLargeCorpusDfPrune)
+{
+    // 1. Case-insensitive ignored directories & max_file_bytes guard
+    TempDirGuard tg("limits");
+    std::filesystem::create_directories(tg.dir / "BUILD");
+    std::filesystem::create_directories(tg.dir / "Node_Modules");
+    std::filesystem::create_directories(tg.dir / "src");
+    {
+        std::ofstream(tg.dir / "BUILD" / "ignored.cpp") << "int b() { return 1; }";
+        std::ofstream(tg.dir / "Node_Modules" / "ignored.js") << "function x() {}";
+        std::ofstream(tg.dir / "src" / "small1.cpp") << "int ok(int n) { return n + 1; }";
+        std::ofstream(tg.dir / "src" / "small2.cpp") << "int ok(int m) { return m + 1; }";
+        std::ofstream(tg.dir / "src" / "huge.cpp") << std::string(1024, ' ');
+    }
+
+    auto files = fs::discover_sources(tg.dir.string());
+    ASSERT_EQ(files.size(), static_cast<std::size_t>(3)); // small1, small2, huge
+
+    analysis::AnalysisOptions opts;
+    opts.max_file_bytes = 256;
+    opts.threshold = 0.0;
+    opts.threads = 2;
+    auto dir_res = analysis::analyze_directory(tg.dir.string(), opts);
+    ASSERT_EQ(dir_res.summary.files, static_cast<std::size_t>(3));
+    bool found_oversize_warn = false;
+    for (const auto& w : dir_res.warnings)
+    {
+        if (w.find("exceeds limit") != std::string::npos) found_oversize_warn = true;
+    }
+    ASSERT_TRUE(found_oversize_warn);
+
+    // 2. High-DF pruning warning & fast candidate scaling on >100 same-language files sharing boilerplate
+    std::vector<ParsedSource> bulk;
+    const std::string common_boiler =
+        "int shared_boilerplate_header(int x, int y) { int z = x * 3 + y * 7; if (z > 10) return z - 5; return z + 2; }\n";
+    for (int i = 0; i < 110; ++i)
+    {
+        std::string uniq = "int fn_" + std::to_string(i) + "(int a) { switch (a & 3) { case 0: return a + " +
+                           std::to_string(i + 10) + "; case 1: return a * " + std::to_string(i + 3) +
+                           "; default: return " + std::to_string(i) + "; } }\n";
+        bulk.push_back(parse_source(common_boiler + uniq, Language::Cpp, "b" + std::to_string(i) + ".cpp"));
+    }
+    // Make file 0 and file 1 share an additional non-boilerplate function clone
+    const std::string real_clone =
+        "int compute_hash_step(const unsigned char* s, int len) { unsigned int h = 5381; for (int i=0;i<len;++i) h=((h<<5)+h)+s[i]; return (int)h; }\n";
+    bulk[0] = parse_source(common_boiler + real_clone, Language::Cpp, "b0.cpp");
+    bulk[1] = parse_source(common_boiler + real_clone, Language::Cpp, "b1.cpp");
+
+    analysis::AnalysisOptions bopts;
+    bopts.mode = analysis::ComparisonMode::Indexed;
+    bopts.threshold = 70.0;
+    auto bres = analysis::analyze(std::move(bulk), bopts);
+    ASSERT_FALSE(bres.matches.empty());
+    ASSERT_EQ(bres.matches[0].lhs, static_cast<std::size_t>(0));
+    ASSERT_EQ(bres.matches[0].rhs, static_cast<std::size_t>(1));
+    bool saw_df_prune = false;
+    for (const auto& w : bres.warnings)
+    {
+        if (w.find("boilerplate hash posting") != std::string::npos) saw_df_prune = true;
+    }
+    ASSERT_TRUE(saw_df_prune);
 }

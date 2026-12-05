@@ -57,7 +57,10 @@ function validateSchema2Report(report) {
   if (report.schema_version !== '2.0.0') {
     throw new Error(`Unexpected engine schema_version '${report.schema_version}' (expected '2.0.0')`);
   }
-  if (!Array.isArray(report.files) || !Array.isArray(report.matches) || !report.summary) {
+  if (typeof report.version !== 'string') {
+    throw new Error('Engine JSON report is missing version field');
+  }
+  if (!Array.isArray(report.files) || !Array.isArray(report.matches) || !report.summary || typeof report.summary.files !== 'number') {
     throw new Error('Engine JSON report is missing required files, matches, or summary sections');
   }
   if (!report.graph || !Array.isArray(report.graph.nodes) || !Array.isArray(report.graph.edges)) {
@@ -65,12 +68,231 @@ function validateSchema2Report(report) {
   }
 }
 
+function csvSafeEscape(raw) {
+  const s = String(raw ?? '');
+  const formulaRisk = /^[=+\-@\t\r]/.test(s);
+  const needsQuote = formulaRisk || /[,"\n\r]/.test(s);
+  if (!needsQuote) return s;
+  const prefixed = formulaRisk ? `'${s}` : s;
+  return `"${prefixed.replace(/"/g, '""')}"`;
+}
+
+function htmlEscape(raw) {
+  return String(raw ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function renderReportFromJson(job, report, format) {
+  if (format === 'csv') {
+    const header = [
+      'rank', 'file_a', 'file_b', 'language', 'similarity', 'token_similarity', 'ast_similarity',
+      'hybrid_similarity', 'weighted_similarity', 'coverage_a', 'coverage_b',
+      'containment_a', 'containment_b', 'max_containment',
+      'shared_token_fingerprints', 'shared_ast_fingerprints',
+      'matched_tokens_a', 'matched_tokens_b', 'longest_region_tokens',
+      'region_count', 'matched_function_count', 'clone_type', 'evidence_status',
+    ].join(',');
+    const rows = (report.matches || []).map((m, idx) => [
+      m.rank ?? idx + 1,
+      csvSafeEscape(m.file_a),
+      csvSafeEscape(m.file_b),
+      csvSafeEscape(m.language),
+      Number(m.similarity ?? 0).toFixed(2),
+      Number(m.token_similarity ?? 0).toFixed(2),
+      Number(m.ast_similarity ?? 0).toFixed(2),
+      Number(m.hybrid_similarity ?? 0).toFixed(2),
+      Number(m.weighted_similarity ?? 0).toFixed(2),
+      Number(m.coverage_a ?? 0).toFixed(2),
+      Number(m.coverage_b ?? 0).toFixed(2),
+      Number(m.containment_a ?? 0).toFixed(2),
+      Number(m.containment_b ?? 0).toFixed(2),
+      Number(m.max_containment ?? 0).toFixed(2),
+      m.shared_token_fingerprints ?? 0,
+      m.shared_ast_fingerprints ?? 0,
+      m.matched_tokens_a ?? 0,
+      m.matched_tokens_b ?? 0,
+      m.longest_region_tokens ?? 0,
+      m.region_count ?? 0,
+      m.matched_function_count ?? 0,
+      csvSafeEscape(m.clone_type || 'None'),
+      csvSafeEscape(m.evidence_status || 'sufficient'),
+    ].join(','));
+    return `${header}\n${rows.join('\n')}${rows.length ? '\n' : ''}`;
+  }
+
+  if (format === 'text') {
+    const s = report.summary || {};
+    const p = report.parameters || {};
+    const lines = [
+      `EchoTrace Analysis Report (v${report.version || '2.0.0'}, alg ${report.algorithm_version || ''})`,
+      '====================================================================',
+      `Job:             ${job.name || job.id}`,
+      `Generated:       ${report.timestamp || job.completed_at || ''}`,
+      `Duration:        ${Number(report.duration_ms ?? 0).toFixed(2)} ms`,
+      `Mode:            ${p.mode || 'indexed'} | similarity=${p.similarity_mode || 'hybrid'}`,
+      `Parameters:      k=${p.k ?? 5}, w=${p.window ?? 4}, threshold=${Number(p.threshold ?? 0).toFixed(2)}%`,
+      '',
+      'Summary',
+      '-------',
+      `Files:                  ${s.files ?? 0}`,
+      `Possible pairs:         ${s.possible_pairs ?? 0}`,
+      `Same-language pairs:    ${s.same_language_pairs ?? 0}`,
+      `Candidate pairs:        ${s.candidate_pairs ?? 0}`,
+      `Evaluated pairs:        ${s.evaluated_pairs ?? 0}`,
+      `Pruned pairs:           ${s.pruned_pairs ?? 0}`,
+      `Highest similarity:     ${Number(s.highest_similarity ?? 0).toFixed(2)}%`,
+      `Average similarity:     ${Number(s.average_similarity ?? 0).toFixed(2)}%`,
+      `Matches (>= threshold): ${s.matches_above_threshold ?? 0}`,
+      '',
+      'Ranked Matches',
+      '--------------',
+    ];
+    if (!report.matches || report.matches.length === 0) {
+      lines.push('(no qualifying matches)');
+    } else {
+      report.matches.forEach((m, i) => {
+        lines.push(
+          `#${m.rank ?? i + 1} ${m.file_a} <-> ${m.file_b} [${m.language}, ${m.clone_type}]`,
+          `   Primary=${Number(m.similarity ?? 0).toFixed(2)}% | Token=${Number(m.token_similarity ?? 0).toFixed(2)}% | AST=${Number(m.ast_similarity ?? 0).toFixed(2)}% | Cov=(${Number(m.coverage_a ?? 0).toFixed(1)}%, ${Number(m.coverage_b ?? 0).toFixed(1)}%) | Regions=${m.region_count ?? 0}`,
+          `   Evidence: ${m.explanation || ''}`
+        );
+      });
+    }
+    if (Array.isArray(report.warnings) && report.warnings.length > 0) {
+      lines.push('', 'Warnings', '--------');
+      report.warnings.forEach((w) => lines.push(`- ${w}`));
+    }
+    return `${lines.join('\n')}\n`;
+  }
+
+  // HTML export rendered safely from stored validated report JSON with strict escaping.
+  const s = report.summary || {};
+  const matchRows = (report.matches || []).map((m, i) => {
+    const fragsHtml = (m.fragments || []).map((f) => `
+      <div class="frag">
+        <div class="frag-head">Lines A:${f.a_start_line}-${f.a_end_line} &lt;-&gt; B:${f.b_start_line}-${f.b_end_line} (${f.matched_tokens} tokens, ${htmlEscape(f.evidence_channel || 'token')})</div>
+        <div class="code-grid">
+          <pre><code>${htmlEscape(f.a_text)}</code></pre>
+          <pre><code>${htmlEscape(f.b_text)}</code></pre>
+        </div>
+      </div>`).join('');
+    return `
+      <tr>
+        <td>#${m.rank ?? i + 1}</td>
+        <td><code>${htmlEscape(m.file_a)}</code></td>
+        <td><code>${htmlEscape(m.file_b)}</code></td>
+        <td>${htmlEscape(m.language)}</td>
+        <td><strong>${Number(m.similarity ?? 0).toFixed(2)}%</strong></td>
+        <td>${Number(m.token_similarity ?? 0).toFixed(2)}% / ${Number(m.ast_similarity ?? 0).toFixed(2)}%</td>
+        <td>${htmlEscape(m.clone_type || 'None')}</td>
+      </tr>
+      <tr><td colspan="7"><div class="explain">${htmlEscape(m.explanation || '')}</div>${fragsHtml}</td></tr>`;
+  }).join('');
+
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>EchoTrace Code-Clone Analysis Report — ${htmlEscape(job.name || job.id)}</title>
+<style>
+  body { font-family: system-ui, -apple-system, sans-serif; background: #0a0a0a; color: #ededed; margin: 24px; line-height: 1.5; }
+  h1, h2 { color: #58a6ff; }
+  .meta { color: #a1a1aa; font-size: 0.9rem; margin-bottom: 16px; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; margin: 16px 0; }
+  .card { background: #111111; border: 1px solid #222222; border-radius: 8px; padding: 12px; }
+  .card strong { display: block; font-size: 1.35rem; color: #ededed; }
+  table { width: 100%; border-collapse: collapse; margin-top: 16px; background: #111111; }
+  th, td { border: 1px solid #222222; padding: 8px 10px; text-align: left; vertical-align: top; }
+  th { background: #16181d; color: #a1a1aa; }
+  .explain { color: #a1a1aa; font-size: 0.88rem; margin-bottom: 6px; }
+  .frag { margin-top: 8px; border: 1px solid #222222; border-radius: 6px; overflow: hidden; }
+  .frag-head { background: #16181d; padding: 4px 10px; font-size: 0.8rem; color: #a1a1aa; }
+  .code-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding: 8px; background: #0d1117; }
+  pre { margin: 0; overflow-x: auto; font-size: 0.82rem; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+  <h1>EchoTrace Code-Clone Analysis Report</h1>
+  <div class="meta">Job: ${htmlEscape(job.name || job.id)} &middot; Engine v${htmlEscape(report.version || '2.0.0')} &middot; Timestamp: ${htmlEscape(report.timestamp || '')}</div>
+  <div class="cards">
+    <div class="card"><span>Files</span><strong>${s.files ?? 0}</strong></div>
+    <div class="card"><span>Highest Similarity</span><strong>${Number(s.highest_similarity ?? 0).toFixed(2)}%</strong></div>
+    <div class="card"><span>Matches (&ge; thresh)</span><strong>${s.matches_above_threshold ?? 0}</strong></div>
+    <div class="card"><span>Evaluated / Pruned</span><strong>${s.evaluated_pairs ?? 0} / ${s.pruned_pairs ?? 0}</strong></div>
+  </div>
+  <h2>Ranked Matches</h2>
+  <table>
+    <thead><tr><th>Rank</th><th>File A</th><th>File B</th><th>Language</th><th>Primary</th><th>Token / AST</th><th>Class</th></tr></thead>
+    <tbody>${matchRows || '<tr><td colspan="7">No qualifying matches.</td></tr>'}</tbody>
+  </table>
+</body>
+</html>\n`;
+}
+
+/**
+ * Send SIGTERM and reliably escalate to SIGKILL if child has not exited within graceMs.
+ * Checks actual exit state (exitCode / signalCode / closedFn) instead of ChildProcess.killed.
+ */
+function terminateChild(child, isClosedFn, graceMs = 1500) {
+  const alreadyExited = () =>
+    isClosedFn() ||
+    (child.exitCode !== null && child.exitCode !== undefined) ||
+    (child.signalCode !== null && child.signalCode !== undefined);
+  if (alreadyExited()) return;
+
+  try {
+    child.kill('SIGTERM');
+  } catch (_) {
+    return;
+  }
+
+  const killTimer = setTimeout(() => {
+    if (!alreadyExited()) {
+      try {
+        child.kill('SIGKILL');
+      } catch (_) {
+        // Already terminated cleanly just before escalation.
+      }
+    }
+  }, graceMs);
+  killTimer.unref();
+
+  if (typeof child.once === 'function') {
+    child.once('close', () => clearTimeout(killTimer));
+  }
+}
+
 function createEngineService(config, store, deps = {}) {
   const spawnFn = deps.spawn || spawn;
   const execFileFn = deps.execFile || execFile;
   const queue = [];
-  const activeProcesses = new Map(); // jobId -> { child, cancelled, timedOut, waitExit }
+  const activeProcesses = new Map(); // jobId -> { child, cancelled, timedOut, waitExit, isClosed }
   let activeCount = 0;
+
+  // Bounded semaphore gating interactive benchmark runs to prevent resource exhaustion.
+  let activeBenchmarks = 0;
+  const benchmarkWaiters = [];
+
+  function acquireBenchmarkSlot() {
+    if (activeBenchmarks < 1) {
+      activeBenchmarks += 1;
+      return Promise.resolve();
+    }
+    return new Promise((resolve) => benchmarkWaiters.push(resolve));
+  }
+
+  function releaseBenchmarkSlot() {
+    activeBenchmarks = Math.max(0, activeBenchmarks - 1);
+    const next = benchmarkWaiters.shift();
+    if (next) {
+      activeBenchmarks += 1;
+      next();
+    }
+  }
 
   async function verifyBinary() {
     return new Promise((resolve) => {
@@ -82,15 +304,15 @@ function createEngineService(config, store, deps = {}) {
           if (err) {
             resolve({
               available: false,
-              binary: config.echotraceBin,
-              error: err.message || String(stderr || ''),
+              binary: path.basename(config.echotraceBin),
+              error: 'Analysis engine binary is unavailable',
             });
             return;
           }
           const parsed = parseVersionOutput(stdout);
           resolve({
             available: true,
-            binary: config.echotraceBin,
+            binary: path.basename(config.echotraceBin),
             ...parsed,
           });
         }
@@ -112,27 +334,22 @@ function createEngineService(config, store, deps = {}) {
       let stderrLen = 0;
       const MAX_CAPTURE = 512 * 1024;
       let timedOut = false;
+      let closed = false;
+      let settled = false;
 
       const timer = setTimeout(() => {
         timedOut = true;
-        try {
-          child.kill('SIGTERM');
-          setTimeout(() => {
-            if (!child.killed) child.kill('SIGKILL');
-          }, 1500).unref();
-        } catch (_) {
-          // Process already exited.
-        }
+        terminateChild(child, () => closed, 1500);
       }, timeoutMs);
       timer.unref();
 
-      child.stdout.on('data', (chunk) => {
+      child.stdout?.on('data', (chunk) => {
         if (stdoutLen < MAX_CAPTURE) {
           stdoutChunks.push(chunk);
           stdoutLen += chunk.length;
         }
       });
-      child.stderr.on('data', (chunk) => {
+      child.stderr?.on('data', (chunk) => {
         if (stderrLen < MAX_CAPTURE) {
           stderrChunks.push(chunk);
           stderrLen += chunk.length;
@@ -141,11 +358,17 @@ function createEngineService(config, store, deps = {}) {
 
       child.on('error', (err) => {
         clearTimeout(timer);
+        if (settled) return;
+        settled = true;
+        closed = true;
         reject(new HttpError(500, `Failed to execute EchoTrace engine: ${err.message}`, 'ENGINE_EXEC_ERROR'));
       });
 
       child.on('close', (code, signal) => {
+        closed = true;
         clearTimeout(timer);
+        if (settled) return;
+        settled = true;
         const stdout = Buffer.concat(stdoutChunks).toString('utf8');
         const stderr = Buffer.concat(stderrChunks).toString('utf8');
         if (timedOut) {
@@ -214,40 +437,45 @@ function createEngineService(config, store, deps = {}) {
     const child = spawnFn(config.echotraceBin, args, {
       shell: false,
       windowsHide: true,
-      stdio: ['ignore', 'pipe', 'pipe'],
+      stdio: ['ignore', 'ignore', 'pipe'],
     });
 
     const stderrChunks = [];
     let stderrLen = 0;
+    let closed = false;
+    let finalized = false;
     let resolveExit;
     const waitExit = new Promise((r) => {
       resolveExit = r;
     });
 
-    const entry = { child, cancelled: false, timedOut: false, waitExit };
+    const entry = {
+      child,
+      cancelled: false,
+      timedOut: false,
+      waitExit,
+      isClosed: () => closed,
+    };
     activeProcesses.set(jobId, entry);
 
     const timer = setTimeout(() => {
       entry.timedOut = true;
-      try {
-        child.kill('SIGTERM');
-        setTimeout(() => {
-          if (!child.killed) child.kill('SIGKILL');
-        }, 1500).unref();
-      } catch (_) {
-        // Already exited.
-      }
+      terminateChild(child, () => closed, 1500);
     }, config.analysisTimeoutMs);
     timer.unref();
 
-    child.stderr.on('data', (chunk) => {
+    child.stderr?.on('data', (chunk) => {
       if (stderrLen < 64 * 1024) {
         stderrChunks.push(chunk);
         stderrLen += chunk.length;
       }
     });
 
+    // Idempotent worker cleanup so dual 'error'+'close' emissions never double-decrement activeCount.
     const finishWorker = () => {
+      if (finalized) return;
+      finalized = true;
+      closed = true;
       clearTimeout(timer);
       activeProcesses.delete(jobId);
       activeCount = Math.max(0, activeCount - 1);
@@ -256,7 +484,7 @@ function createEngineService(config, store, deps = {}) {
     };
 
     child.on('error', (err) => {
-      if (!entry.cancelled) {
+      if (!finalized && !entry.cancelled) {
         store.transitionJob(jobId, 'failed', {
           stage: 'failed',
           errorMessage: `Engine launch error: ${err.message}`,
@@ -266,6 +494,9 @@ function createEngineService(config, store, deps = {}) {
     });
 
     child.on('close', (code) => {
+      closed = true;
+      if (finalized) return;
+
       if (entry.cancelled) {
         store.transitionJob(jobId, 'cancelled', {
           stage: 'cancelled',
@@ -380,6 +611,7 @@ function createEngineService(config, store, deps = {}) {
 
   function enqueue(jobId) {
     if (!queue.includes(jobId) && !activeProcesses.has(jobId)) {
+      store.markJobQueued(jobId);
       queue.push(jobId);
       drainQueue();
     }
@@ -407,11 +639,7 @@ function createEngineService(config, store, deps = {}) {
       const active = activeProcesses.get(jobId);
       if (active) {
         active.cancelled = true;
-        try {
-          active.child.kill('SIGTERM');
-        } catch (_) {
-          // Process may have just finished.
-        }
+        terminateChild(active.child, active.isClosed, 1500);
         await active.waitExit;
       } else {
         store.transitionJob(jobId, 'cancelled', {
@@ -438,61 +666,47 @@ function createEngineService(config, store, deps = {}) {
       };
     }
 
-    if (!job.manifest_path || !fs.existsSync(job.manifest_path)) {
-      throw new HttpError(409, 'Source files for this job are no longer available for re-export', 'FILES_UNAVAILABLE');
-    }
-
-    const cfg = JSON.parse(job.config_json);
-    const exportPath = path.join(
-      job.storage_dir,
-      `export-${crypto.randomBytes(6).toString('hex')}.${format === 'text' ? 'txt' : format}`
-    );
-
-    try {
-      const args = buildCliArgs(job.manifest_path, cfg, exportPath, format);
-      await spawnEngine(args, config.analysisTimeoutMs);
-      const body = fs.readFileSync(exportPath, 'utf8');
-      const mimeMap = {
-        html: 'text/html; charset=utf-8',
-        csv: 'text/csv; charset=utf-8',
-        text: 'text/plain; charset=utf-8',
-      };
-      return {
-        contentType: mimeMap[format],
-        filename: `echotrace-${job.id}.${format === 'text' ? 'txt' : format}`,
-        body,
-      };
-    } finally {
-      try {
-        if (fs.existsSync(exportPath)) fs.unlinkSync(exportPath);
-      } catch (_) {
-        // Best-effort temp cleanup.
-      }
-    }
+    const report = JSON.parse(job.report_json);
+    const body = renderReportFromJson(job, report, format);
+    const mimeMap = {
+      html: 'text/html; charset=utf-8',
+      csv: 'text/csv; charset=utf-8',
+      text: 'text/plain; charset=utf-8',
+    };
+    return {
+      contentType: mimeMap[format],
+      filename: `echotrace-${job.id}.${format === 'text' ? 'txt' : format}`,
+      body,
+    };
   }
 
   async function runBenchmark(benchCfg) {
-    const args = [
-      'benchmark',
-      '--files', String(benchCfg.files),
-      '--lines', String(benchCfg.lines),
-      '--seed', String(benchCfg.seed),
-      '--threshold', String(benchCfg.threshold),
-      '--similarity', benchCfg.similarityMode,
-      '--threads', String(benchCfg.threads),
-      '--format', 'json',
-    ];
-    const { stdout } = await spawnEngine(args, config.benchmarkTimeoutMs);
-    let parsed;
+    await acquireBenchmarkSlot();
     try {
-      parsed = JSON.parse(stdout);
-    } catch (err) {
-      throw new HttpError(500, `Failed to parse benchmark JSON: ${err.message}`, 'BENCHMARK_PARSE_ERROR');
+      const args = [
+        'benchmark',
+        '--files', String(benchCfg.files),
+        '--lines', String(benchCfg.lines),
+        '--seed', String(benchCfg.seed),
+        '--threshold', String(benchCfg.threshold),
+        '--similarity', benchCfg.similarityMode,
+        '--threads', String(benchCfg.threads),
+        '--format', 'json',
+      ];
+      const { stdout } = await spawnEngine(args, config.benchmarkTimeoutMs);
+      let parsed;
+      try {
+        parsed = JSON.parse(stdout);
+      } catch (err) {
+        throw new HttpError(500, `Failed to parse benchmark JSON: ${err.message}`, 'BENCHMARK_PARSE_ERROR');
+      }
+      if (!parsed || !parsed.quality || !Array.isArray(parsed.performance)) {
+        throw new HttpError(500, 'Benchmark JSON output missing required fields', 'BENCHMARK_SCHEMA_ERROR');
+      }
+      return store.saveBenchmark(benchCfg, parsed);
+    } finally {
+      releaseBenchmarkSlot();
     }
-    if (!parsed || !parsed.quality || !Array.isArray(parsed.performance)) {
-      throw new HttpError(500, 'Benchmark JSON output missing required fields', 'BENCHMARK_SCHEMA_ERROR');
-    }
-    return store.saveBenchmark(benchCfg, parsed);
   }
 
   async function shutdown() {
@@ -501,11 +715,7 @@ function createEngineService(config, store, deps = {}) {
     for (const [jobId, active] of activeProcesses.entries()) {
       active.cancelled = true;
       store.requestCancel(jobId);
-      try {
-        active.child.kill('SIGTERM');
-      } catch (_) {
-        // Ignore already-closed children.
-      }
+      terminateChild(active.child, active.isClosed, 1500);
       waits.push(active.waitExit);
     }
     await Promise.allSettled(waits);
@@ -518,7 +728,14 @@ function createEngineService(config, store, deps = {}) {
     exportReport,
     runBenchmark,
     shutdown,
-    stats: () => ({ activeCount, queuedCount: queue.length }),
+    stats: () => ({
+      activeCount,
+      queuedCount: queue.length,
+    }),
+    benchmarkStats: () => ({
+      activeBenchmarks,
+      queuedBenchmarks: benchmarkWaiters.length,
+    }),
   };
 }
 
@@ -526,4 +743,7 @@ module.exports = {
   createEngineService,
   buildCliArgs,
   validateSchema2Report,
+  terminateChild,
+  renderReportFromJson,
+  csvSafeEscape,
 };

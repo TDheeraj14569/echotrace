@@ -1,49 +1,92 @@
 #ifndef ECHOTRACE_CORE_TYPES_HPP
 #define ECHOTRACE_CORE_TYPES_HPP
 
-#include "echotrace/core/language.hpp"
-
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <string_view>
+#include <unordered_map>
 #include <vector>
 
 namespace echotrace
 {
 
-/// Token plus original UTF-8 byte offset span and 1-based line/column positions.
+/// Per-document interned symbol vocabulary to avoid storing millions of repeated
+/// heap strings across normalized token and canonical AST streams.
+class SymbolPool
+{
+public:
+    SymbolPool()
+    {
+        // Reserve ID 0 as empty symbol so default-constructed indices remain valid.
+        entries_.emplace_back();
+        index_.emplace(std::string{}, std::uint32_t{0});
+    }
+
+    std::uint32_t intern(std::string_view text)
+    {
+        if (text.empty())
+        {
+            return 0;
+        }
+        const auto it = index_.find(std::string(text));
+        if (it != index_.end())
+        {
+            return it->second;
+        }
+        const auto id = static_cast<std::uint32_t>(entries_.size());
+        entries_.emplace_back(text);
+        index_.emplace(entries_.back(), id);
+        return id;
+    }
+
+    std::string_view get(std::uint32_t id) const noexcept
+    {
+        return (id < entries_.size()) ? std::string_view(entries_[id]) : std::string_view{};
+    }
+
+    std::size_t size() const noexcept { return entries_.size(); }
+
+private:
+    std::vector<std::string> entries_;
+    std::unordered_map<std::string, std::uint32_t> index_;
+};
+
+/// Compact normalized lexical token retaining exact UTF-8 byte offsets and
+/// 1-based line/column positions inside the original source buffer.
 struct Token
 {
-    std::string text;          // Normalized token symbol (e.g. "V", "T", "N", "L", keyword, op)
-    std::string raw_text;      // Original raw lexeme for Type 1 vs Type 2 clone classification
-    std::size_t offset = 0;    // UTF-8 byte offset in source
-    std::size_t length = 0;    // UTF-8 byte length in source
-    std::size_t start_line = 1;
-    std::size_t start_col = 1; // 1-based UTF-8 byte/char offset on line
-    std::size_t end_line = 1;
-    std::size_t end_col = 1;
+    std::uint32_t sym_id = 0; // Normalized lexeme ID in owning SymbolPool ("V", "N", "L", "T", keyword, op)
+    std::uint32_t offset = 0;
+    std::uint32_t length = 0;
+    std::uint32_t start_line = 1;
+    std::uint32_t start_col = 1;
+    std::uint32_t end_line = 1;
+    std::uint32_t end_col = 1;
 };
 
-/// Canonical AST token/symbol paired with its originating source byte span.
+/// Compact canonical AST structural symbol produced during preorder AST traversal.
 struct AstSymbol
 {
-    std::string symbol;
-    std::size_t offset = 0;
-    std::size_t length = 0;
-    std::size_t start_line = 1;
-    std::size_t end_line = 1;
+    std::uint32_t sym_id = 0; // Symbol ID in owning SymbolPool (e.g. "(IF", "BIN:+", ")IF", "V", "N")
+    std::uint32_t offset = 0;
+    std::uint32_t length = 0;
+    std::uint32_t start_line = 1;
+    std::uint32_t end_line = 1;
 };
 
-/// Completeness status of Tree-sitter syntax parsing.
+/// Explicit parser status so downstream scoring and reporting never mistake
+/// unparsed or empty files for valid clones.
 enum class ParseStatus
 {
-    Complete,
-    Incomplete, // Syntax errors or missing recovery nodes encountered
+    Complete,   // Tree-sitter parsed cleanly with zero syntax errors
+    Incomplete, // Parsed with error-recovery nodes present (diagnostics populated)
     Empty,      // File contained no tokens / AST nodes (e.g. blank or comments only)
-    Unsupported
+    Unsupported // Unknown extension or unavailable grammar
 };
 
-inline const char* parse_status_name(ParseStatus s)
+inline const char* parse_status_name(ParseStatus s) noexcept
 {
     switch (s)
     {
@@ -55,7 +98,7 @@ inline const char* parse_status_name(ParseStatus s)
     return "unknown";
 }
 
-/// Diagnostic emitted by Tree-sitter parse tree inspection.
+/// Structured syntax diagnostic captured from Tree-sitter ERROR/MISSING nodes.
 struct ParseDiagnostic
 {
     std::string message;
@@ -65,16 +108,16 @@ struct ParseDiagnostic
     std::size_t length = 0;
 };
 
-/// Evidence sufficiency state for a document or comparison pair.
+/// Explicit analytical evidence status distinguishing valid clones from low-evidence cases.
 enum class EvidenceStatus
 {
     Sufficient,
-    InsufficientEvidence,
-    BaselineOnly,
-    IncompatibleLanguages
+    InsufficientEvidence,  // Empty, comment-only, parse-failed, or fewer than k tokens without usable signal
+    BaselineOnly,          // All fingerprints were suppressed by the starter-code baseline
+    IncompatibleLanguages  // Separate languages (e.g., C vs C++, Java vs JS)
 };
 
-inline const char* evidence_status_name(EvidenceStatus s)
+inline const char* evidence_status_name(EvidenceStatus s) noexcept
 {
     switch (s)
     {
@@ -83,10 +126,10 @@ inline const char* evidence_status_name(EvidenceStatus s)
     case EvidenceStatus::BaselineOnly:          return "baseline_only";
     case EvidenceStatus::IncompatibleLanguages: return "incompatible_languages";
     }
-    return "insufficient_evidence";
+    return "unknown";
 }
 
-/// Similarity scoring mode.
+/// Similarity scoring strategy requested for an analysis run.
 enum class SimilarityMode
 {
     Token,
@@ -94,7 +137,7 @@ enum class SimilarityMode
     Hybrid
 };
 
-inline const char* similarity_mode_name(SimilarityMode m)
+inline const char* similarity_mode_name(SimilarityMode m) noexcept
 {
     switch (m)
     {
@@ -105,16 +148,17 @@ inline const char* similarity_mode_name(SimilarityMode m)
     return "hybrid";
 }
 
-/// Clone engineering classification (strictly scoped to syntactic evidence; never Type 4).
+/// Syntactic clone relationship category derived strictly from deterministic evidence.
+/// Type 4 ("semantic clone") is intentionally absent — EchoTrace never makes semantic claims.
 enum class CloneType
 {
     None,
-    Type1, // Identical lexical sequence aside from whitespace and comments
-    Type2, // Structural clone with renamed identifiers and/or modified literals
-    Type3  // Near-miss clone with modifications, insertions, deletions, or partial reuse
+    Type1, // Exact lexical match ignoring formatting, whitespace, and comments
+    Type2, // Identical/equivalent syntactic structure with renamed identifiers and/or literals
+    Type3  // Near-miss / partial syntactic similarity (insertions, deletions, modifications, reordered blocks)
 };
 
-inline const char* clone_type_name(CloneType t)
+inline const char* clone_type_name(CloneType t) noexcept
 {
     switch (t)
     {
@@ -126,26 +170,26 @@ inline const char* clone_type_name(CloneType t)
     return "None";
 }
 
-/// Extracted function, method, or constructor unit from AST boundaries.
+/// Extracted concrete function/method/constructor unit with compact fingerprint hashes
+/// and a 128-bit raw-lexeme digest for exact Type 1 discrimination without storing token strings.
 struct FunctionUnit
 {
     std::string name;
     std::string qualified_name;
-    std::string kind = "function"; // "function", "method", "constructor", "lambda"
-    std::size_t param_count = 0;
+    std::string kind = "function"; // function | method | constructor | lambda
     bool is_constructor = false;
-
     std::size_t start_offset = 0;
     std::size_t length = 0;
     std::size_t start_line = 1;
     std::size_t end_line = 1;
+    std::size_t param_count = 0;
+    bool has_syntax_error = false;
 
-    std::vector<std::string> tokens;
-    std::vector<std::string> raw_tokens;
-    std::vector<std::string> ast_symbols;
+    std::size_t token_count = 0;
+    std::uint64_t raw_lexeme_hash1 = 0;
+    std::uint64_t raw_lexeme_hash2 = 0;
     std::vector<std::uint64_t> token_fingerprints;
     std::vector<std::uint64_t> ast_fingerprints;
-    bool has_syntax_error = false;
 };
 
 } // namespace echotrace

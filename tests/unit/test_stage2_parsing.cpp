@@ -33,8 +33,8 @@ TEST(ParsingCppAndCEdgeCasesAndConstructors)
     ASSERT_EQ(static_cast<int>(doc.parse_status), static_cast<int>(ParseStatus::Complete));
     ASSERT_FALSE(doc.has_syntax_errors());
     ASSERT_FALSE(doc.tokens.empty());
-    ASSERT_FALSE(doc.ast_tokens.empty());
-    ASSERT_FALSE(doc.effective_ast_fp.set.empty());
+    ASSERT_FALSE(doc.ast_symbols.empty());
+    ASSERT_FALSE(doc.effective_ast_fp().set.empty());
 
     // Should extract Box ctor, Box::get method, and helper function (3 concrete definitions, not forward decl or = default)
     ASSERT_EQ(doc.functions.size(), static_cast<std::size_t>(3));
@@ -158,18 +158,18 @@ TEST(AstCanonicalizationSafetyAndPrecedencePreservation)
     // Extra redundant parens normalize safely
     auto a = parse_source("int f(int x) { return ((x + 1)) * 2; }", Language::Cpp, "a.cpp");
     auto b = parse_source("int f(int y) { return (y + 1) * 2; }", Language::Cpp, "b.cpp");
-    ASSERT_NEAR(sim::jaccard(a.ast_fp.set, b.ast_fp.set), 100.0, 1e-6);
+    ASSERT_NEAR(sim::jaccard(a.ast_fp().set, b.ast_fp().set), 100.0, 1e-6);
 
     // Precedence difference MUST NOT become identical
     auto p1 = parse_source("int f(int a, int b, int c) { return (a + b) * c; }", Language::Cpp, "p1.cpp");
     auto p2 = parse_source("int f(int a, int b, int c) { return a + (b * c); }", Language::Cpp, "p2.cpp");
-    ASSERT_LT(sim::jaccard(p1.ast_fp.set, p2.ast_fp.set), 99.9);
+    ASSERT_LT(sim::jaccard(p1.ast_fp().set, p2.ast_fp().set), 99.9);
 
     // Non-commutative operand reversal or different literal order MUST NOT collapse identically
     auto s1 = parse_source("int f(int a) { return a - 1; }", Language::Cpp, "s1.cpp");
     auto s2 = parse_source("int f(int a) { return 1 - a; }", Language::Cpp, "s2.cpp");
-    ASSERT_NE(s1.ast_tokens, s2.ast_tokens);
-    ASSERT_LT(sim::jaccard(s1.ast_fp.set, s2.ast_fp.set), 99.9);
+    ASSERT_NE(s1.ast_token_strings(), s2.ast_token_strings());
+    ASSERT_LT(sim::jaccard(s1.ast_fp().set, s2.ast_fp().set), 99.9);
 }
 
 TEST(ParsingMalformedAndEmptyAndBomUnicode)
@@ -190,9 +190,43 @@ TEST(ParsingMalformedAndEmptyAndBomUnicode)
     const std::string src = "\xEF\xBB\xBF" "int main() {\n    const char* s = \"\xF0\x9F\x9A\x80hi\";\n    return 0;\n}\n";
     auto udoc = parse_source(src, Language::Cpp, "bom.cpp");
     ASSERT_EQ(static_cast<int>(udoc.parse_status), static_cast<int>(ParseStatus::Complete));
-    for (const auto& tok : udoc.token_spans)
+    for (const auto& tok : udoc.tokens)
     {
         ASSERT_LE(tok.offset + tok.length, udoc.source.size());
-        ASSERT_EQ(udoc.source.substr(tok.offset, tok.length), tok.raw_text);
+        ASSERT_EQ(udoc.source.substr(tok.offset, tok.length), udoc.raw_token_text(tok));
     }
+}
+
+TEST(ParenthesizedDeclaratorPreservedNoNormalizeAndAstBaselineDomain)
+{
+    // parenthesized_declarator (`int (*fp)(int)`) has distinct semantics from `int *fp(int)`.
+    auto d_fp = parse_source("int (*fp)(int x);", Language::Cpp, "fp.cpp");
+    auto d_fn = parse_source("int *fp(int x);", Language::Cpp, "fn.cpp");
+    ASSERT_NE(d_fp.ast_token_strings(), d_fn.ast_token_strings());
+
+    // --no-normalize disables identifier, literal, type normalization, and paren collapsing.
+    ParseOptions raw_opts;
+    raw_opts.normalization.collapse_redundant_parens = false;
+    raw_opts.normalization.normalize_identifiers = false;
+    raw_opts.normalization.normalize_literals = false;
+    raw_opts.normalization.normalize_types = false;
+    auto r1 = parse_source("int sum_a(int x) { return ((x + 10)); }", Language::Cpp, "r1.cpp", raw_opts);
+    auto r2 = parse_source("long sum_b(long y) { return (y + 99); }", Language::Cpp, "r2.cpp", raw_opts);
+    ASSERT_LT(sim::jaccard(r1.token_fp().set, r2.token_fp().set), 90.0);
+
+    // Document AST and FunctionUnit AST share kAstDomainTag so starter functions prune cleanly.
+    const std::string starter = "int starter_check(int v) { if (v < 0) return -1; return v * 2 + 1; }\n";
+    auto base_doc = parse_source(starter, Language::Cpp, "starter.cpp");
+    auto sub_doc = parse_source(
+        starter + "int custom_work(int n) { int s = 0; for (int i = 0; i < n; ++i) s += i; return s; }\n",
+        Language::Cpp, "sub.cpp");
+    ASSERT_EQ(sub_doc.functions.size(), static_cast<std::size_t>(2));
+    ASSERT_FALSE(sub_doc.functions[0].ast_fingerprints.empty());
+    // Manually verify document AST hash overlap matches FunctionUnit AST hashes:
+    std::size_t overlap = 0;
+    for (const auto h : sub_doc.functions[0].ast_fingerprints)
+    {
+        if (base_doc.ast_fp().set.contains(h)) ++overlap;
+    }
+    ASSERT_GT(overlap, static_cast<std::size_t>(0));
 }

@@ -136,6 +136,18 @@ if(ECHOTRACE_BUILD_TESTS)
     endif()
     add_test(NAME echotrace_integration_tests COMMAND echotrace_integration_tests)
 
+    add_executable(echotrace_eval_tests
+        tests/unit/test_main.cpp
+        tests/evaluation/test_independent_eval.cpp
+    )
+    target_include_directories(echotrace_eval_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/tests")
+    target_link_libraries(echotrace_eval_tests PRIVATE echotrace_lib)
+    echotrace_apply_strict_warnings(echotrace_eval_tests)
+    if(MINGW AND NOT ECHOTRACE_ENABLE_SANITIZERS)
+        target_link_options(echotrace_eval_tests PRIVATE -static)
+    endif()
+    add_test(NAME echotrace_eval_tests COMMAND echotrace_eval_tests)
+
     add_test(NAME echotrace_cli_version COMMAND echotrace --version)
     add_test(NAME echotrace_cli_self_test COMMAND echotrace --self-test)
     add_test(NAME echotrace_cli_samples COMMAND echotrace analyze "${CMAKE_CURRENT_SOURCE_DIR}/sample_files" --format json)

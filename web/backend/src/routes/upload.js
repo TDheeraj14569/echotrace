@@ -2,7 +2,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const express = require('express');
-const multer = require('multer');
+const Busboy = require('busboy');
 const {
   HttpError,
   detectPreviewLanguage,
@@ -25,84 +25,242 @@ function parseOptionalJsonArray(raw, fieldName) {
   return parsed;
 }
 
+function streamMultipartToDisk(req, config, jobStorageDir) {
+  return new Promise((resolve, reject) => {
+    const contentType = String(req.headers['content-type'] || '');
+    if (!contentType.toLowerCase().includes('multipart/form-data')) {
+      reject(new HttpError(400, 'Expected multipart/form-data upload payload', 'NO_FILES'));
+      return;
+    }
+
+    const contentLength = Number(req.headers['content-length']);
+    const multipartBudget = config.maxTotalUploadBytes + 512 * 1024;
+    if (Number.isFinite(contentLength) && contentLength > multipartBudget) {
+      reject(
+        new HttpError(
+          413,
+          `Total upload payload (${contentLength} bytes) exceeds limit (${config.maxTotalUploadBytes} bytes)`,
+          'PAYLOAD_TOO_LARGE'
+        )
+      );
+      return;
+    }
+
+    fs.mkdirSync(path.join(jobStorageDir, 'submissions'), { recursive: true });
+    fs.mkdirSync(path.join(jobStorageDir, 'baseline'), { recursive: true });
+
+    let bb;
+    try {
+      bb = Busboy({
+        headers: req.headers,
+        limits: {
+          fieldNameSize: 128,
+          fieldSize: 512 * 1024,
+          fields: 50,
+          fileSize: config.maxFileSizeBytes,
+          files: config.maxFilesPerJob + config.maxBaselineFiles,
+        },
+      });
+    } catch (err) {
+      reject(new HttpError(400, `Invalid multipart headers: ${err.message}`, 'UPLOAD_ERROR'));
+      return;
+    }
+
+    const fields = {};
+    const uploadedSubmissions = [];
+    const uploadedBaseline = [];
+    const writePromises = [];
+    const streamClosePromises = [];
+    const activeStreams = new Set();
+    let totalBytes = 0;
+    let settled = false;
+
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      req.unpipe(bb);
+      for (const ws of activeStreams) {
+        try {
+          ws.destroy();
+        } catch (_) {
+          // Ignore destroy failure.
+        }
+      }
+      bb.removeAllListeners();
+      req.resume();
+      Promise.allSettled(streamClosePromises).finally(() => reject(err));
+    };
+
+    bb.on('field', (name, val, info) => {
+      if (settled) return;
+      if (info?.valueTruncated) {
+        fail(new HttpError(400, `Form field '${name}' exceeds maximum metadata size`, 'INVALID_METADATA'));
+        return;
+      }
+      fields[name] = val;
+    });
+
+    bb.on('filesLimit', () => {
+      fail(new HttpError(400, 'Upload exceeds maximum allowed file count', 'TOO_MANY_FILES'));
+    });
+
+    bb.on('fieldsLimit', () => {
+      fail(new HttpError(400, 'Upload contains too many form fields', 'INVALID_METADATA'));
+    });
+
+    bb.on('file', (fieldname, fileStream, info) => {
+      if (settled) {
+        fileStream.resume();
+        return;
+      }
+
+      if (fieldname !== 'files' && fieldname !== 'baselineFiles') {
+        fileStream.resume();
+        fail(new HttpError(400, `Unexpected upload field '${fieldname}'`, 'UPLOAD_ERROR'));
+        return;
+      }
+
+      const role = fieldname === 'baselineFiles' ? 'baseline' : 'submission';
+      if (role === 'submission' && uploadedSubmissions.length >= config.maxFilesPerJob) {
+        fileStream.resume();
+        fail(new HttpError(400, `Submission exceeds limit of ${config.maxFilesPerJob} files`, 'TOO_MANY_FILES'));
+        return;
+      }
+      if (role === 'baseline' && uploadedBaseline.length >= config.maxBaselineFiles) {
+        fileStream.resume();
+        fail(new HttpError(400, `Baseline upload exceeds limit of ${config.maxBaselineFiles} files`, 'TOO_MANY_FILES'));
+        return;
+      }
+
+      const fileId = `f_${crypto.randomBytes(12).toString('hex')}`;
+      const origExt = path.posix.extname(String(info?.filename || '')).replace(/[^.a-zA-Z0-9]/g, '').slice(0, 12);
+      const storageName = `${fileId}${origExt || '.src'}`;
+      const diskPath = path.join(jobStorageDir, role === 'baseline' ? 'baseline' : 'submissions', storageName);
+
+      const hasher = crypto.createHash('sha256');
+      const ws = fs.createWriteStream(diskPath, { flags: 'wx' });
+      activeStreams.add(ws);
+      streamClosePromises.push(new Promise((resClose) => ws.once('close', resClose)));
+      let fileBytes = 0;
+
+      const entry = {
+        id: fileId,
+        role,
+        originalname: info?.filename || '',
+        diskPath,
+        sizeBytes: 0,
+        sha256: '',
+      };
+
+      if (role === 'submission') {
+        uploadedSubmissions.push(entry);
+      } else {
+        uploadedBaseline.push(entry);
+      }
+
+      const wp = new Promise((resWrite, rejWrite) => {
+        ws.on('finish', () => {
+          activeStreams.delete(ws);
+          entry.sizeBytes = fileBytes;
+          entry.sha256 = hasher.digest('hex');
+          resWrite();
+        });
+        ws.on('error', (err) => {
+          activeStreams.delete(ws);
+          rejWrite(err);
+        });
+      });
+      writePromises.push(wp);
+
+      fileStream.on('data', (chunk) => {
+        if (settled) return;
+        fileBytes += chunk.length;
+        totalBytes += chunk.length;
+        if (totalBytes > config.maxTotalUploadBytes) {
+          ws.destroy();
+          fileStream.resume();
+          fail(
+            new HttpError(
+              413,
+              `Total upload payload exceeds limit (${config.maxTotalUploadBytes} bytes)`,
+              'PAYLOAD_TOO_LARGE'
+            )
+          );
+          return;
+        }
+        hasher.update(chunk);
+        if (!ws.write(chunk)) {
+          fileStream.pause();
+          ws.once('drain', () => fileStream.resume());
+        }
+      });
+
+      fileStream.on('limit', () => {
+        ws.destroy();
+        fail(
+          new HttpError(
+            413,
+            `File exceeds maximum allowed size of ${config.maxFileSizeBytes} bytes`,
+            'FILE_TOO_LARGE'
+          )
+        );
+      });
+
+      fileStream.on('error', (err) => {
+        ws.destroy();
+        fail(new HttpError(400, `Upload stream error: ${err.message}`, 'UPLOAD_ERROR'));
+      });
+
+      fileStream.on('end', () => {
+        if (!settled) {
+          ws.end();
+        }
+      });
+    });
+
+    bb.on('error', (err) => {
+      fail(new HttpError(400, `Upload parse error: ${err.message}`, 'UPLOAD_ERROR'));
+    });
+
+    bb.on('close', async () => {
+      if (settled) return;
+      try {
+        await Promise.all(writePromises);
+        if (settled) return;
+        settled = true;
+        resolve({ fields, submissions: uploadedSubmissions, baseline: uploadedBaseline });
+      } catch (err) {
+        fail(new HttpError(500, 'Failed writing uploaded source stream', 'UPLOAD_IO_ERROR'));
+      }
+    });
+
+    req.on('aborted', () => {
+      fail(new HttpError(499, 'Upload request aborted by client', 'CLIENT_ABORTED'));
+    });
+
+    req.pipe(bb);
+  });
+}
+
 function createUploadRouter(config, store) {
   const router = express.Router();
 
-  const upload = multer({
-    storage: multer.memoryStorage(),
-    limits: {
-      fileSize: config.maxFileSizeBytes,
-      files: config.maxFilesPerJob + config.maxBaselineFiles,
-      fields: 50,
-    },
-  }).fields([
-    { name: 'files', maxCount: config.maxFilesPerJob },
-    { name: 'baselineFiles', maxCount: config.maxBaselineFiles },
-  ]);
+  router.post('/', async (req, res, next) => {
+    const jobId = crypto.randomUUID();
+    const jobStorageDir = path.resolve(config.uploadDir, jobId);
 
-  function runMulter(req, res, next) {
-    upload(req, res, (err) => {
-      if (!err) return next();
-      if (err instanceof multer.MulterError) {
-        if (err.code === 'LIMIT_FILE_SIZE') {
-          return next(
-            new HttpError(
-              413,
-              `File exceeds maximum allowed size of ${config.maxFileSizeBytes} bytes`,
-              'FILE_TOO_LARGE'
-            )
-          );
-        }
-        if (err.code === 'LIMIT_FILE_COUNT') {
-          return next(
-            new HttpError(400, 'Upload exceeds maximum allowed file count', 'TOO_MANY_FILES')
-          );
-        }
-        return next(new HttpError(400, `Upload error: ${err.message}`, 'UPLOAD_ERROR'));
-      }
-      return next(err);
-    });
-  }
-
-  router.post('/', runMulter, (req, res, next) => {
-    let jobStorageDir = null;
     try {
-      const submissionRaw = Array.isArray(req.files?.files) ? req.files.files : [];
-      const baselineRaw = Array.isArray(req.files?.baselineFiles) ? req.files.baselineFiles : [];
+      const parsed = await streamMultipartToDisk(req, config, jobStorageDir);
+      const { fields, submissions: submissionRaw, baseline: baselineRaw } = parsed;
 
       if (submissionRaw.length === 0) {
         throw new HttpError(400, 'At least one submission source file is required in field "files"', 'NO_FILES');
       }
-      if (submissionRaw.length > config.maxFilesPerJob) {
-        throw new HttpError(
-          400,
-          `Submission exceeds limit of ${config.maxFilesPerJob} files`,
-          'TOO_MANY_FILES'
-        );
-      }
-      if (baselineRaw.length > config.maxBaselineFiles) {
-        throw new HttpError(
-          400,
-          `Baseline upload exceeds limit of ${config.maxBaselineFiles} files`,
-          'TOO_MANY_FILES'
-        );
-      }
-
-      const totalBytes = [...submissionRaw, ...baselineRaw].reduce((acc, f) => acc + f.buffer.length, 0);
-      if (totalBytes > config.maxTotalUploadBytes) {
-        throw new HttpError(
-          413,
-          `Total upload payload (${totalBytes} bytes) exceeds limit (${config.maxTotalUploadBytes} bytes)`,
-          'PAYLOAD_TOO_LARGE'
-        );
-      }
 
       let configInput = {};
-      if (req.body?.config !== undefined && req.body.config !== '') {
+      if (fields.config !== undefined && fields.config !== '') {
         try {
-          configInput = typeof req.body.config === 'string'
-            ? JSON.parse(req.body.config)
-            : req.body.config;
+          configInput = JSON.parse(fields.config);
         } catch (_) {
           throw new HttpError(400, 'Field "config" must be valid JSON', 'INVALID_CONFIG');
         }
@@ -111,21 +269,18 @@ function createUploadRouter(config, store) {
         }
       }
 
-      const mergedConfigInput = { ...req.body, ...configInput };
+      const mergedConfigInput = { ...fields, ...configInput };
       const validatedConfig = validateAnalysisConfig(mergedConfigInput);
 
-      const filePaths = parseOptionalJsonArray(req.body?.filePaths, 'filePaths');
+      const filePaths = parseOptionalJsonArray(fields.filePaths, 'filePaths');
       if (filePaths && filePaths.length !== submissionRaw.length) {
         throw new HttpError(400, 'filePaths array length must match uploaded files count', 'INVALID_METADATA');
       }
 
-      const baselinePaths = parseOptionalJsonArray(req.body?.baselinePaths, 'baselinePaths');
+      const baselinePaths = parseOptionalJsonArray(fields.baselinePaths, 'baselinePaths');
       if (baselinePaths && baselinePaths.length !== baselineRaw.length) {
         throw new HttpError(400, 'baselinePaths array length must match baselineFiles count', 'INVALID_METADATA');
       }
-
-      const jobId = crypto.randomUUID();
-      jobStorageDir = path.resolve(config.uploadDir, jobId);
 
       const usedSubmissionPaths = new Set();
       const usedBaselinePaths = new Set();
@@ -137,24 +292,19 @@ function createUploadRouter(config, store) {
             ? customPaths[idx]
             : item.originalname;
 
-          const { displayPath, ext } = sanitizeDisplayPath(candidateName);
+          const { displayPath } = sanitizeDisplayPath(candidateName);
           const uniqueDisplay = disambiguateDisplayPath(displayPath, usedSet);
-          const fileId = `f_${crypto.randomBytes(12).toString('hex')}`;
-          const storageName = `${fileId}${ext}`;
-          const diskPath = path.join(jobStorageDir, role === 'baseline' ? 'baseline' : 'submissions', storageName);
-          const sha256 = crypto.createHash('sha256').update(item.buffer).digest('hex');
 
           preparedFiles.push({
-            id: fileId,
+            id: item.id,
             job_id: jobId,
             role,
             display_path: uniqueDisplay,
             original_name: String(item.originalname || uniqueDisplay).slice(0, 260),
-            disk_path: diskPath,
+            disk_path: item.diskPath,
             language: detectPreviewLanguage(uniqueDisplay, validatedConfig.headerLanguage),
-            size_bytes: item.buffer.length,
-            sha256,
-            buffer: item.buffer,
+            size_bytes: item.sizeBytes,
+            sha256: item.sha256,
           });
         });
       };
@@ -162,19 +312,18 @@ function createUploadRouter(config, store) {
       prepareGroup(submissionRaw, filePaths, 'submission', usedSubmissionPaths);
       prepareGroup(baselineRaw, baselinePaths, 'baseline', usedBaselinePaths);
 
-      const rawName = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
+      if (baselineRaw.length === 0) {
+        try {
+          fs.rmdirSync(path.join(jobStorageDir, 'baseline'));
+        } catch (_) {
+          // Ignore optional empty baseline dir cleanup.
+        }
+      }
+
+      const rawName = typeof fields.name === 'string' ? fields.name.trim() : '';
       const jobName = rawName
         ? rawName.slice(0, 120)
         : `Analysis (${submissionRaw.length} file${submissionRaw.length === 1 ? '' : 's'})`;
-
-      fs.mkdirSync(path.join(jobStorageDir, 'submissions'), { recursive: true });
-      if (baselineRaw.length > 0) {
-        fs.mkdirSync(path.join(jobStorageDir, 'baseline'), { recursive: true });
-      }
-
-      for (const pf of preparedFiles) {
-        fs.writeFileSync(pf.disk_path, pf.buffer);
-      }
 
       const now = new Date().toISOString();
       store.createJobWithFiles(
@@ -182,14 +331,14 @@ function createUploadRouter(config, store) {
           id: jobId,
           name: jobName,
           status: 'pending',
-          stage: 'queued',
+          stage: 'uploaded',
           config_json: JSON.stringify(validatedConfig),
           manifest_path: null,
           storage_dir: jobStorageDir,
           created_at: now,
           updated_at: now,
         },
-        preparedFiles.map(({ buffer: _buf, ...record }) => record)
+        preparedFiles
       );
 
       res.status(201).json({
@@ -219,7 +368,7 @@ function createUploadRouter(config, store) {
           })),
       });
     } catch (err) {
-      if (jobStorageDir && fs.existsSync(jobStorageDir)) {
+      if (fs.existsSync(jobStorageDir)) {
         try {
           fs.rmSync(jobStorageDir, { recursive: true, force: true });
         } catch (_) {

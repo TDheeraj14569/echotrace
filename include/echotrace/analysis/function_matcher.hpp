@@ -42,6 +42,7 @@ struct FunctionMatchOptions
     double weight_token = 0.5;
     double weight_ast = 0.5;
     SimilarityMode similarity_mode = SimilarityMode::Hybrid;
+    std::size_t max_matches_per_pair = 256;
 };
 
 /// Compare extracted concrete function definitions between [a] and [b].

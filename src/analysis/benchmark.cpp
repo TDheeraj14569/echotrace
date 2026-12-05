@@ -6,6 +6,7 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <map>
@@ -60,27 +61,24 @@ struct GroundTruthDoc
     std::string category;
 };
 
-// Algorithmic template builder producing structurally distinct base/negative algorithms
-// AND controlled transformations for positive clone evaluation across all 6 languages.
 struct AlgoParts
 {
     std::string fn_a;
     std::string fn_b;
-    std::string starter;
 };
 
-AlgoParts build_cpp_family(Language lang,
-                           std::size_t kind,
-                           std::mt19937_64& rng,
-                           std::size_t padding_lines,
-                           const std::string& pfx,
-                           bool comments,
-                           bool alt_fmt,
-                           bool renamed,
-                           bool lit_changed,
-                           bool inserted_stmt,
-                           bool deleted_stmt,
-                           bool modified_expr)
+AlgoParts build_cpp_group(Language lang,
+                          std::size_t group_variant,
+                          std::mt19937_64& rng,
+                          std::size_t padding_lines,
+                          const std::string& pfx,
+                          bool comments,
+                          bool alt_fmt,
+                          bool renamed,
+                          bool lit_changed,
+                          bool inserted_stmt,
+                          bool deleted_stmt,
+                          bool modified_expr)
 {
     const std::string v0 = renamed ? "arr_data" : "items";
     const std::string v1 = renamed ? "len_n" : "count";
@@ -97,19 +95,12 @@ AlgoParts build_cpp_family(Language lang,
     const std::string cls_tail = (lang == Language::Java) ? "}\n" : "";
 
     AlgoParts out;
-    out.starter = cls_head +
-        "int " + pfx + "_guard(int x) {\n" +
-        "    if (x < 0) return -1;\n" +
-        "    int y = x + 4;\n" +
-        "    while (y > 100) { y -= 7; }\n" +
-        "    return y;\n" +
-        "}\n" + cls_tail;
-
-    // Function A: deterministic algorithm selected cleanly by `kind` so unrelated kinds do NOT collide.
     std::ostringstream fa;
-    if (kind == 0)
+    std::ostringstream fb;
+    const std::size_t algo = group_variant % 3;
+
+    if (algo == 0)
     {
-        // Group positive algorithm: binary/threshold scan + scoring loop
         fa << "int " << pfx << (renamed ? "_search_renamed(" : "_search_base(")
            << "const int* " << v0 << ", int " << v1 << ", int key) {\n";
         if (comments) fa << sp << "// binary search phase\n";
@@ -129,53 +120,7 @@ AlgoParts build_cpp_family(Language lang,
             fa << sp << "if (" << v2 << " > " << (p + 2) << ") " << v2 << " -= " << c1 << ";\n";
         }
         fa << sp << "return " << v2 << ";\n}\n";
-    }
-    else if (kind == 1)
-    {
-        // Unrelated negative A: switch-case protocol state decoder
-        fa << "enum class " << pfx << "State { Idle, Header, Payload, Done };\n"
-           << "int " << pfx << "_fsm(int code, int flags) {\n"
-           << "    switch (code) {\n"
-           << "        case 0: return flags & 0x0F;\n"
-           << "        case 1: return (flags << 2) | 1;\n"
-           << "        case 2: return flags >> 1;\n"
-           << "        default: return -99;\n"
-           << "    }\n}\n";
-    }
-    else if (kind == 2)
-    {
-        // Unrelated negative B: recursive Fibonacci/combinatorial math
-        fa << "double " << pfx << "_poly(double a, double b, int depth) {\n"
-           << "    if (depth <= 0) return a - b;\n"
-           << "    double half = (a + b) * 0.5;\n"
-           << "    return " << pfx << "_poly(half, b * 0.25, depth - 1) + 1.5;\n"
-           << "}\n";
-    }
-    else if (kind == 3)
-    {
-        // Unrelated negative C: matrix/struct point norm
-        fa << "struct " << pfx << "Vec { double x; double y; double z; };\n"
-           << "double " << pfx << "_dot(" << pfx << "Vec u, " << pfx << "Vec w) {\n"
-           << "    return u.x * w.x + u.y * w.y + u.z * w.z;\n"
-           << "}\n";
-    }
-    else
-    {
-        // Unrelated negative D: recursive GCD / modulo accumulator
-        fa << "unsigned long " << pfx << "_gcd(unsigned long p, unsigned long q) {\n"
-           << "    while (q != 0UL) {\n"
-           << "        unsigned long r = p % q;\n"
-           << "        p = q;\n"
-           << "        q = r;\n"
-           << "    }\n"
-           << "    return p;\n"
-           << "}\n";
-    }
-    out.fn_a = fa.str();
 
-    std::ostringstream fb;
-    if (kind == 0)
-    {
         fb << "int " << pfx << (renamed ? "_score_renamed(" : "_score_base(")
            << "const int* " << v0 << ", int " << v1 << ") {\n"
            << sp << "int " << v2 << " = 0;\n"
@@ -184,6 +129,60 @@ AlgoParts build_cpp_family(Language lang,
            << sp << "}\n"
            << sp << "return " << v2 << ";\n}\n";
     }
+    else if (algo == 1)
+    {
+        fa << "unsigned int " << pfx << (renamed ? "_crc_alt(" : "_crc_ref(")
+           << "const unsigned char* " << v0 << ", int " << v1 << ") {\n";
+        if (comments) fa << sp << "// tableless CRC step\n";
+        fa << sp << "unsigned int crc = 0xFFFFFFFFU;\n";
+        if (inserted_stmt) fa << sp << "unsigned int rounds = 0U;\n";
+        fa << sp << "for (int " << v3 << " = 0; " << v3 << " < " << v1 << "; ++" << v3 << ") {\n"
+           << sp << "    crc ^= static_cast<unsigned int>(" << v0 << "[" << v3 << "]);\n"
+           << sp << "    for (int bit = 0; bit < 8; ++bit) {\n";
+        if (inserted_stmt) fa << sp << "        ++rounds;\n";
+        fa << sp << "        crc = (crc & 1U) ? ((crc >> 1) ^ 0xEDB88320U) : (crc >> 1);\n"
+           << sp << "    }\n"
+           << sp << "}\n";
+        if (!deleted_stmt) fa << sp << "crc ^= static_cast<unsigned int>(" << c1 << " " << op1 << " " << c2 << ");\n";
+        fa << sp << "return ~crc;\n}\n";
+
+        fb << "int " << pfx << (renamed ? "_histogram_alt(" : "_histogram_ref(")
+           << "const int* " << v0 << ", int " << v1 << ", int buckets) {\n"
+           << sp << "int non_zero = 0;\n"
+           << sp << "for (int " << v3 << " = 0; " << v3 << " < " << v1 << "; ++" << v3 << ") {\n"
+           << sp << "    if (" << v0 << "[" << v3 << "] >= 0 && " << v0 << "[" << v3 << "] < buckets) ++non_zero;\n"
+           << sp << "}\n"
+           << sp << "return non_zero;\n}\n";
+    }
+    else
+    {
+        fa << "double " << pfx << (renamed ? "_interp_alt(" : "_interp_ref(")
+           << "const double* xs, const double* ys, int " << v1 << ", double xq) {\n";
+        if (comments) fa << sp << "// piecewise linear interpolation\n";
+        fa << sp << "if (" << v1 << " <= 0) return 0.0;\n"
+           << sp << "if (xq <= xs[0]) return ys[0];\n"
+           << sp << "if (xq >= xs[" << v1 << " - 1]) return ys[" << v1 << " - 1];\n";
+        if (inserted_stmt) fa << sp << "int span = 0;\n";
+        fa << sp << "for (int " << v3 << " = 1; " << v3 << " < " << v1 << "; ++" << v3 << ") {\n";
+        if (inserted_stmt) fa << sp << "    ++span;\n";
+        fa << sp << "    if (xq <= xs[" << v3 << "]) {\n"
+           << sp << "        double t = (xq - xs[" << v3 << " - 1]) / (xs[" << v3 << "] - xs[" << v3 << " - 1]);\n"
+           << sp << "        return ys[" << v3 << " - 1] + t * (ys[" << v3 << "] - ys[" << v3 << " - 1]);\n"
+           << sp << "    }\n"
+           << sp << "}\n";
+        if (!deleted_stmt) fa << sp << "return ys[" << v1 << " - 1] + " << c1 << ".0;\n}\n";
+        else fa << sp << "return ys[" << v1 << " - 1];\n}\n";
+
+        fb << "int " << pfx << (renamed ? "_rle_alt(" : "_rle_ref(")
+           << "const int* " << v0 << ", int " << v1 << ") {\n"
+           << sp << "int runs = (" << v1 << " > 0) ? 1 : 0;\n"
+           << sp << "for (int " << v3 << " = 1; " << v3 << " < " << v1 << "; ++" << v3 << ") {\n"
+           << sp << "    if (" << v0 << "[" << v3 << "] != " << v0 << "[" << v3 << " - 1]) ++runs;\n"
+           << sp << "}\n"
+           << sp << "return runs " << op1 << " " << c2 << ";\n}\n";
+    }
+
+    out.fn_a = fa.str();
     out.fn_b = fb.str();
     if (lang == Language::Java)
     {
@@ -460,36 +459,101 @@ std::string emit_negative_idiom(Language lang, std::size_t idiom, const std::str
     }
 }
 
+// Combinatorially generate non-repeating unordered tuples over 19 idioms without
+// modular repeat every 57 negative files, while mixing in seeded ordering/permutation.
 std::string build_negative_source(Language lang,
-                                    std::size_t neg_idx,
-                                    std::size_t total_neg,
-                                    const std::string& pfx,
-                                    std::uint64_t seed)
+                                  std::size_t neg_idx,
+                                  std::size_t total_neg,
+                                  const std::string& pfx,
+                                  std::uint64_t seed)
 {
-    (void)seed;
-    // For <=19 negative files per language, emit 1 pure orthogonal idiom each (~0% overlap).
-    // For larger corpora (up to 57/lang -> 350+ files), emit cyclic STS(19) blocks so
-    // any two programs share at most 1 out of 3 functions (bounded overlap < threshold).
+    std::mt19937_64 local_rng(
+        seed ^
+        (static_cast<std::uint64_t>(lang) * 0x9e3779b97f4a7c15ULL) ^
+        (static_cast<std::uint64_t>(neg_idx + 1) * 0xbf58476d1ce4e5b9ULL));
+
+    std::array<std::size_t, 19> perm{};
+    for (std::size_t i = 0; i < 19; ++i) perm[i] = i;
+    // Seed-derived Fisher-Yates shuffle keeps assignments distinct across --seed values.
+    std::mt19937_64 lang_rng(seed ^ (static_cast<std::uint64_t>(lang) * 0x517cc1b727220a95ULL));
+    for (std::size_t i = 18; i > 0; --i)
+    {
+        const std::size_t j = static_cast<std::size_t>(lang_rng() % (i + 1));
+        std::swap(perm[i], perm[j]);
+    }
+
     std::vector<std::size_t> idioms;
     if (total_neg <= 19)
     {
-        idioms.push_back(neg_idx % 19);
+        idioms.push_back(perm[neg_idx]);
     }
     else
     {
-        const std::size_t block_idx = neg_idx % 57;
-        const std::size_t shift = block_idx % 19;
-        if (block_idx < 19)
+        // Use the 57 blocks of cyclic STS(19) first so no two files among the first 57 negatives
+        // per language share more than 1 idiom (base blocks: {0,1,4}, {0,2,9}, {0,5,11} mod 19).
+        static constexpr std::array<std::array<std::size_t, 3>, 3> kSts19Bases = {{
+            {{0, 1, 4}},
+            {{0, 2, 9}},
+            {{0, 5, 11}},
+        }};
+        const std::size_t target = neg_idx % 969;
+        if (target < 57)
         {
-            idioms = {shift, (shift + 1) % 19, (shift + 5) % 19};
-        }
-        else if (block_idx < 38)
-        {
-            idioms = {shift, (shift + 2) % 19, (shift + 8) % 19};
+            const auto& base = kSts19Bases[target / 19];
+            const std::size_t shift = target % 19;
+            idioms = {
+                perm[(base[0] + shift) % 19],
+                perm[(base[1] + shift) % 19],
+                perm[(base[2] + shift) % 19],
+            };
         }
         else
         {
-            idioms = {shift, (shift + 3) % 19, (shift + 10) % 19};
+            // Beyond 57 negative files per language, sample from remaining C(19,3) triples
+            // without repeating any STS(19) triple (shuffled deterministically by seed).
+            std::vector<std::array<std::size_t, 3>> rest;
+            rest.reserve(912);
+            for (std::size_t a = 0; a < 19; ++a)
+            {
+                for (std::size_t b = a + 1; b < 19; ++b)
+                {
+                    for (std::size_t c = b + 1; c < 19; ++c)
+                    {
+                        bool in_sts = false;
+                        for (const auto& base : kSts19Bases)
+                        {
+                            for (std::size_t s = 0; s < 19; ++s)
+                            {
+                                std::array<std::size_t, 3> blk = {
+                                    (base[0] + s) % 19,
+                                    (base[1] + s) % 19,
+                                    (base[2] + s) % 19,
+                                };
+                                std::sort(blk.begin(), blk.end());
+                                if (blk[0] == a && blk[1] == b && blk[2] == c)
+                                {
+                                    in_sts = true;
+                                    break;
+                                }
+                            }
+                            if (in_sts) break;
+                        }
+                        if (!in_sts) rest.push_back({a, b, c});
+                    }
+                }
+            }
+            for (std::size_t i = rest.size() - 1; i > 0; --i)
+            {
+                const std::size_t j = static_cast<std::size_t>(lang_rng() % (i + 1));
+                std::swap(rest[i], rest[j]);
+            }
+            const auto& pick = rest[(target - 57) % rest.size()];
+            idioms = {perm[pick[0]], perm[pick[1]], perm[pick[2]]};
+        }
+        // Reverse order on even/odd seeded selector for additional diversity.
+        if ((local_rng() & 1ULL) != 0ULL && idioms.size() == 3)
+        {
+            std::swap(idioms[0], idioms[2]);
         }
     }
 
@@ -499,21 +563,29 @@ std::string build_negative_source(Language lang,
     {
         os << emit_negative_idiom(lang, idioms[j], pfx + "_f" + std::to_string(j));
     }
+    if (neg_idx >= 969)
+    {
+        const std::size_t tier = neg_idx / 969;
+        const std::size_t extra = perm[(tier + neg_idx) % 19];
+        os << emit_negative_idiom(lang, extra, pfx + "_ext" + std::to_string(tier));
+    }
     if (lang == Language::Java) os << "}\n";
     return os.str();
 }
 
 std::string build_positive_source(Language lang,
-                                    const std::string& pfx,
-                                    bool comments,
-                                    bool alt_fmt,
-                                    bool renamed,
-                                    bool lit_changed,
-                                    bool inserted_stmt,
-                                    bool deleted_stmt,
-                                    bool modified_expr,
-                                    bool reorder_funcs,
-                                    std::size_t extra_lines)
+                                  std::size_t group_variant,
+                                  std::uint64_t seed,
+                                  const std::string& pfx,
+                                  bool comments,
+                                  bool alt_fmt,
+                                  bool renamed,
+                                  bool lit_changed,
+                                  bool inserted_stmt,
+                                  bool deleted_stmt,
+                                  bool modified_expr,
+                                  bool reorder_funcs,
+                                  std::size_t extra_lines)
 {
     if (lang == Language::Python)
     {
@@ -522,26 +594,46 @@ std::string build_positive_source(Language lang,
         const std::string c = std::to_string(lit_changed ? 47 : 13);
         const std::string cmt = comments ? "# Python clone sample\n" : "";
         const std::string op = modified_expr ? "*" : "+";
+        if (group_variant % 2 == 0)
+        {
+            std::string f1 = cmt +
+                "def " + pfx + (renamed ? "_find_alt(" : "_find(") + a + ", " + k + "):\n" +
+                "    lo, hi = 0, len(" + a + ") - 1\n" +
+                (inserted_stmt ? "    probes = 0\n" : "") +
+                "    while lo <= hi:\n" +
+                (inserted_stmt ? "        probes += 1\n" : "") +
+                "        mid = (lo + hi) // 2\n" +
+                "        if " + a + "[mid] == " + k + ":\n" +
+                "            return mid\n" +
+                "        if " + a + "[mid] < " + k + ":\n" +
+                "            lo = mid + 1\n" +
+                "        else:\n" +
+                "            hi = mid - 1\n" +
+                (deleted_stmt ? "    return -1\n" : ("    return (len(" + a + ") " + op + " " + c + ") - 1\n"));
+            std::string f2 =
+                "def " + pfx + (renamed ? "_sum_alt(" : "_sum(") + a + "):\n" +
+                "    acc = 0\n" +
+                "    for v in " + a + ":\n" +
+                "        acc += v " + op + " " + c + "\n" +
+                "    return acc\n";
+            return reorder_funcs ? (f2 + "\n" + f1) : (f1 + "\n" + f2);
+        }
         std::string f1 = cmt +
-            "def " + pfx + (renamed ? "_find_alt(" : "_find(") + a + ", " + k + "):\n" +
-            "    lo, hi = 0, len(" + a + ") - 1\n" +
-            (inserted_stmt ? "    probes = 0\n" : "") +
-            "    while lo <= hi:\n" +
-            (inserted_stmt ? "        probes += 1\n" : "") +
-            "        mid = (lo + hi) // 2\n" +
-            "        if " + a + "[mid] == " + k + ":\n" +
-            "            return mid\n" +
-            "        if " + a + "[mid] < " + k + ":\n" +
-            "            lo = mid + 1\n" +
-            "        else:\n" +
-            "            hi = mid - 1\n" +
-            (deleted_stmt ? "    return -1\n" : ("    return (len(" + a + ") " + op + " " + c + ") - 1\n"));
+            "def " + pfx + (renamed ? "_smooth_alt(" : "_smooth(") + a + ", win):\n" +
+            "    out = []\n" +
+            (inserted_stmt ? "    skipped = 0\n" : "") +
+            "    for idx in range(len(" + a + ")):\n" +
+            "        lo = 0 if idx < win else idx - win\n" +
+            "        hi = len(" + a + ") if idx + win + 1 > len(" + a + ") else idx + win + 1\n" +
+            "        cur = sum(" + a + "[lo:hi]) / (hi - lo)\n" +
+            "        out.append(cur " + op + " " + c + ")\n" +
+            (deleted_stmt ? "    return out\n" : "    return out + [" + c + "]\n");
         std::string f2 =
-            "def " + pfx + (renamed ? "_sum_alt(" : "_sum(") + a + "):\n" +
-            "    acc = 0\n" +
+            "def " + pfx + (renamed ? "_span_alt(" : "_span(") + a + "):\n" +
+            "    best = 0\n" +
             "    for v in " + a + ":\n" +
-            "        acc += v " + op + " " + c + "\n" +
-            "    return acc\n";
+            "        if v > best:\n            best = v\n" +
+            "    return best\n";
         return reorder_funcs ? (f2 + "\n" + f1) : (f1 + "\n" + f2);
     }
 
@@ -554,29 +646,48 @@ std::string build_positive_source(Language lang,
         const std::string c = std::to_string(lit_changed ? 47 : 13);
         const std::string sp = alt_fmt ? "  " : "    ";
         const std::string op = modified_expr ? "*" : "+";
-        std::string f1 = std::string(comments ? "// JS/TS binary search\n" : "") +
-            "function " + pfx + (renamed ? "_findAlt(" : "_find(") + a + arr + ", " + k + num + ")" + num + " {\n" +
-            sp + "let lo = 0, hi = " + a + ".length - 1;\n" +
-            (inserted_stmt ? (sp + "let probes = 0;\n") : "") +
-            sp + "while (lo <= hi) {\n" +
-            (inserted_stmt ? (sp + "    probes++;\n") : "") +
-            sp + "    const mid = (lo + hi) >> 1;\n" +
-            sp + "    if (" + a + "[mid] === " + k + ") return mid;\n" +
-            sp + "    if (" + a + "[mid] < " + k + ") lo = mid + 1;\n" +
-            sp + "    else hi = mid - 1;\n" +
+        if (group_variant % 2 == 0)
+        {
+            std::string f1 = std::string(comments ? "// JS/TS binary search\n" : "") +
+                "function " + pfx + (renamed ? "_findAlt(" : "_find(") + a + arr + ", " + k + num + ")" + num + " {\n" +
+                sp + "let lo = 0, hi = " + a + ".length - 1;\n" +
+                (inserted_stmt ? (sp + "let probes = 0;\n") : "") +
+                sp + "while (lo <= hi) {\n" +
+                (inserted_stmt ? (sp + "    probes++;\n") : "") +
+                sp + "    const mid = (lo + hi) >> 1;\n" +
+                sp + "    if (" + a + "[mid] === " + k + ") return mid;\n" +
+                sp + "    if (" + a + "[mid] < " + k + ") lo = mid + 1;\n" +
+                sp + "    else hi = mid - 1;\n" +
+                sp + "}\n" +
+                (deleted_stmt ? (sp + "return -1;\n}\n") : (sp + "return (" + a + ".length " + op + " " + c + ") - 1;\n}\n"));
+            std::string f2 =
+                "function " + pfx + (renamed ? "_sumAlt(" : "_sum(") + a + arr + ")" + num + " {\n" +
+                sp + "let acc = 0;\n" +
+                sp + "for (let i = 0; i < " + a + ".length; i++) { acc += " + a + "[i] " + op + " " + c + "; }\n" +
+                sp + "return acc;\n}\n";
+            return reorder_funcs ? (f2 + "\n" + f1) : (f1 + "\n" + f2);
+        }
+        std::string f1 = std::string(comments ? "// JS/TS sliding window\n" : "") +
+            "function " + pfx + (renamed ? "_windowAlt(" : "_window(") + a + arr + ", w" + num + ")" + num + " {\n" +
+            sp + "let best = 0, cur = 0;\n" +
+            (inserted_stmt ? (sp + "let updates = 0;\n") : "") +
+            sp + "for (let i = 0; i < " + a + ".length; i++) {\n" +
+            sp + "    cur += " + a + "[i];\n" +
+            sp + "    if (i >= w) cur -= " + a + "[i - w];\n" +
+            sp + "    if (cur > best) { best = cur; " + (inserted_stmt ? "updates++; " : "") + "}\n" +
             sp + "}\n" +
-            (deleted_stmt ? (sp + "return -1;\n}\n") : (sp + "return (" + a + ".length " + op + " " + c + ") - 1;\n}\n"));
+            (deleted_stmt ? (sp + "return best;\n}\n") : (sp + "return (best " + op + " " + c + ");\n}\n"));
         std::string f2 =
-            "function " + pfx + (renamed ? "_sumAlt(" : "_sum(") + a + arr + ")" + num + " {\n" +
-            sp + "let acc = 0;\n" +
-            sp + "for (let i = 0; i < " + a + ".length; i++) { acc += " + a + "[i] " + op + " " + c + "; }\n" +
-            sp + "return acc;\n}\n";
+            "function " + pfx + (renamed ? "_normAlt(" : "_norm(") + a + arr + ")" + num + " {\n" +
+            sp + "let sq = 0;\n" +
+            sp + "for (const v of " + a + ") sq += v * v;\n" +
+            sp + "return Math.sqrt(sq);\n}\n";
         return reorder_funcs ? (f2 + "\n" + f1) : (f1 + "\n" + f2);
     }
 
-    std::mt19937_64 dummy_rng(1);
-    auto parts = build_cpp_family(
-        lang, 0, dummy_rng, extra_lines, pfx, comments, alt_fmt, renamed,
+    std::mt19937_64 pos_rng(seed ^ (static_cast<std::uint64_t>(group_variant + 1) * 0x9e3779b97f4a7c15ULL));
+    auto parts = build_cpp_group(
+        lang, group_variant, pos_rng, extra_lines, pfx, comments, alt_fmt, renamed,
         lit_changed, inserted_stmt, deleted_stmt, modified_expr);
     return reorder_funcs ? (parts.fn_b + "\n" + parts.fn_a) : (parts.fn_a + "\n" + parts.fn_b);
 }
@@ -652,10 +763,23 @@ BenchmarkReport run_benchmark_suite(const BenchmarkConfig& config)
 
         const std::size_t remaining = total_files - corpus.size();
         const std::size_t count = (li == 5) ? remaining : std::min(per_lang_target, remaining);
-        const std::size_t clone_gid = next_group++;
-        const std::size_t pos_target = std::min<std::size_t>(
-            (count >= 6 ? 4 : 2),
-            sizeof(kTransforms) / sizeof(kTransforms[0]));
+
+        // Scale number of positive clone groups with corpus size (~20-25% positives in groups of <=4).
+        const std::size_t desired_pos = (count >= 16) ? std::max<std::size_t>(4, count / 4) : (count >= 6 ? 4 : 2);
+        const std::size_t pos_per_group = (count >= 6 ? 4 : 2);
+        const std::size_t max_algo_groups = (lang == Language::Python ||
+                                             lang == Language::JavaScript ||
+                                             lang == Language::TypeScript) ? 2 : 3;
+        const std::size_t num_groups = std::min<std::size_t>(
+            max_algo_groups,
+            std::max<std::size_t>(1, desired_pos / pos_per_group));
+        const std::size_t total_pos = std::min(count, num_groups * pos_per_group);
+
+        std::vector<std::size_t> group_ids(num_groups);
+        for (std::size_t g = 0; g < num_groups; ++g)
+        {
+            group_ids[g] = next_group++;
+        }
 
         for (std::size_t k = 0; k < count; ++k)
         {
@@ -663,20 +787,24 @@ BenchmarkReport run_benchmark_suite(const BenchmarkConfig& config)
             d.language = lang;
             d.filename = std::string(language_slug(lang)) + "_" + std::to_string(k) + ext;
 
-            if (k < pos_target)
+            if (k < total_pos)
             {
-                const auto& ts = kTransforms[(k == 0) ? 0 : ((k + li) % 7 + 1)];
+                const std::size_t g = k / pos_per_group;
+                const std::size_t in_g = k % pos_per_group;
+                const auto& ts = kTransforms[(in_g == 0) ? 0 : ((in_g + li + g) % 7 + 1)];
                 d.source = build_positive_source(
-                    lang, "clone", ts.comments, ts.alt_fmt, ts.renamed,
-                    ts.lit, ts.ins, ts.del, ts.mod_expr, ts.reorder, lines);
-                d.clone_group = clone_gid;
-                d.category = (k == 0) ? "base_positive" : ts.category;
+                    lang, g, config.seed, "clone_g" + std::to_string(g),
+                    ts.comments, ts.alt_fmt, ts.renamed, ts.lit, ts.ins, ts.del,
+                    ts.mod_expr, ts.reorder, lines);
+                d.clone_group = group_ids[g];
+                d.category = (in_g == 0) ? "base_positive" : ts.category;
             }
             else
             {
-                const std::size_t neg_idx = k - pos_target;
-                const std::size_t total_neg = count - pos_target;
-                d.source = build_negative_source(lang, neg_idx, total_neg, "uniq" + std::to_string(k), config.seed);
+                const std::size_t neg_idx = k - total_pos;
+                const std::size_t total_neg = count - total_pos;
+                d.source = build_negative_source(
+                    lang, neg_idx, total_neg, "uniq" + std::to_string(k), config.seed);
                 d.clone_group = 0;
                 d.category = "unrelated_negative";
             }
@@ -689,6 +817,11 @@ BenchmarkReport run_benchmark_suite(const BenchmarkConfig& config)
     std::vector<ParsedSource> parsed_docs;
     parsed_docs.reserve(corpus.size());
     ParseOptions parse_opts;
+    parse_opts.k = std::max<std::size_t>(1, config.k);
+    parse_opts.window = std::max<std::size_t>(1, config.window);
+    parse_opts.ast_k = parse_opts.k;
+    parse_opts.ast_window = parse_opts.window;
+
     for (const auto& doc : corpus)
     {
         parsed_docs.push_back(parse_source(doc.source, doc.language, doc.filename, parse_opts));
@@ -698,11 +831,15 @@ BenchmarkReport run_benchmark_suite(const BenchmarkConfig& config)
     {
         rep.total_source_bytes += s.size_bytes;
         rep.total_tokens += s.tokens.size();
-        rep.total_ast_symbols += s.ast_tokens.size();
-        rep.total_fingerprints += s.effective_token_fp.set.size() + s.effective_ast_fp.set.size();
+        rep.total_ast_symbols += s.ast_symbols.size();
+        rep.total_fingerprints += s.effective_token_fp().set.size() + s.effective_ast_fp().set.size();
     }
 
     AnalysisOptions eval_opts;
+    eval_opts.k = parse_opts.k;
+    eval_opts.window = parse_opts.window;
+    eval_opts.ast_k = parse_opts.ast_k;
+    eval_opts.ast_window = parse_opts.ast_window;
     eval_opts.mode = ComparisonMode::Exhaustive;
     eval_opts.similarity_mode = config.similarity_mode;
     eval_opts.threads = 1;
@@ -734,9 +871,27 @@ BenchmarkReport run_benchmark_suite(const BenchmarkConfig& config)
         else if (!ground_truth_pos && !predicted_pos) { ++rep.overall.tn; ++le.matrix.tn; }
         else { ++rep.overall.fn; ++le.matrix.fn; }
 
-        const std::string cat = ground_truth_pos
-            ? ((a.category == "base_positive") ? b.category : a.category)
-            : "unrelated_negative";
+        // Deterministic symmetric category assignment invariant to (lhs, rhs) order.
+        std::string cat;
+        if (!ground_truth_pos)
+        {
+            cat = "unrelated_negative";
+        }
+        else if (a.category == "base_positive")
+        {
+            cat = b.category;
+        }
+        else if (b.category == "base_positive")
+        {
+            cat = a.category;
+        }
+        else
+        {
+            cat = (a.category <= b.category)
+                ? (a.category + "+" + b.category)
+                : (b.category + "+" + a.category);
+        }
+
         auto& ce = cat_evals[cat];
         ce.category = cat;
         ++ce.total_pairs;
@@ -777,6 +932,10 @@ BenchmarkReport run_benchmark_suite(const BenchmarkConfig& config)
     {
         if (ri == 2 && mt_threads == 1) continue;
         AnalysisOptions popts;
+        popts.k = parse_opts.k;
+        popts.window = parse_opts.window;
+        popts.ast_k = parse_opts.ast_k;
+        popts.ast_window = parse_opts.ast_window;
         popts.mode = runs[ri].mode;
         popts.similarity_mode = config.similarity_mode;
         popts.threads = runs[ri].threads;
@@ -814,6 +973,8 @@ std::string render_benchmark_text(const BenchmarkReport& r)
     os << "Environment:     " << r.hardware_summary << "\n";
     os << "Configuration:   files=" << r.generated_files
        << ", lines/file=" << r.config.lines_per_file
+       << ", k=" << r.config.k
+       << ", w=" << r.config.window
        << ", seed=" << r.config.seed
        << ", threshold=" << fmt(r.config.detection_threshold) << "%"
        << ", mode=" << similarity_mode_name(r.config.similarity_mode) << "\n";
@@ -858,6 +1019,8 @@ std::string render_benchmark_json(const BenchmarkReport& r)
     j["config"] = {
         {"files", r.config.files},
         {"lines_per_file", r.config.lines_per_file},
+        {"k", r.config.k},
+        {"window", r.config.window},
         {"seed", r.config.seed},
         {"threads", r.config.threads},
         {"detection_threshold", round2(r.config.detection_threshold)},

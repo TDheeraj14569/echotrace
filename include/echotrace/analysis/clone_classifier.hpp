@@ -22,6 +22,7 @@ struct CloneClassificationInput
     std::size_t region_count = 0;
     std::size_t longest_region_tokens = 0;
     std::size_t matched_function_count = 0;
+    std::size_t shared_fingerprint_count = 0;
     std::size_t token_count_a = 0;
     std::size_t token_count_b = 0;
 };

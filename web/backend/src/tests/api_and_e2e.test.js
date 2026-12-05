@@ -462,3 +462,87 @@ test('POST /api/benchmark executes real C++ benchmark suite and persists result'
     fs.rmSync(dirs.base, { recursive: true, force: true });
   }
 });
+
+test('History pagination/status validation, restart queued recovery, rate limiting, and non-leaky health', async () => {
+  const dirs = makeTempDirs();
+  let instance = createApp({
+    dataDir: dirs.dataDir,
+    uploadDir: dirs.uploadDir,
+    dbPath: dirs.dbPath,
+    rateLimitMax: 25,
+    apiKey: 'secret-ci-key',
+  });
+
+  const auth = { 'x-api-key': 'secret-ci-key' };
+
+  try {
+    // Health endpoint hides host directory prefix
+    const h = await request(instance.app).get('/api/health');
+    assert.equal(h.status, 200);
+    assert.doesNotMatch(h.body.engine.binary, /[\\/]/);
+
+    // Upload 2 jobs: start job1 to completion; keep job2 uploaded only
+    const up1 = await request(instance.app)
+      .post('/api/upload')
+      .set(auth)
+      .attach('files', Buffer.from('int a() { return 1; }'), 'a.cpp');
+    assert.equal(up1.status, 201);
+    await request(instance.app).post(`/api/analysis/${up1.body.jobId}/start`).set(auth).send({});
+    await waitForTerminal(instance.app, up1.body.jobId, auth);
+
+    const up2 = await request(instance.app)
+      .post('/api/upload')
+      .set(auth)
+      .attach('files', Buffer.from('int b() { return 2; }'), 'b.cpp');
+    assert.equal(up2.status, 201);
+
+    // Filtered countJobs & invalid query HTTP 400 validation
+    const filteredDone = await request(instance.app).get('/api/results?status=completed').set(auth);
+    assert.equal(filteredDone.status, 200);
+    assert.equal(filteredDone.body.total, 1);
+    assert.equal(filteredDone.body.items.length, 1);
+
+    const badStatus = await request(instance.app).get('/api/results?status=bogus').set(auth);
+    assert.equal(badStatus.status, 400);
+    const badLimit = await request(instance.app).get('/api/results?limit=0').set(auth);
+    assert.equal(badLimit.status, 400);
+
+    // Simulate a queued-before-crash job by marking job2 stage='queued' directly before restart
+    instance.store.markJobQueued(up2.body.jobId);
+    await instance.close();
+
+    instance = createApp({
+      dataDir: dirs.dataDir,
+      uploadDir: dirs.uploadDir,
+      dbPath: dirs.dbPath,
+      rateLimitMax: 25,
+      apiKey: 'secret-ci-key',
+    });
+
+    const resumed = await waitForTerminal(instance.app, up2.body.jobId, auth);
+    assert.equal(resumed.status, 'completed');
+    await instance.close();
+
+    // Dedicated rate-limit check on mutation routes (/api/upload)
+    const limitedApp = createApp({
+      dataDir: dirs.dataDir,
+      uploadDir: dirs.uploadDir,
+      dbPath: dirs.dbPath,
+      rateLimitMax: 2,
+    });
+    try {
+      const r1 = await request(limitedApp.app).post('/api/upload');
+      const r2 = await request(limitedApp.app).post('/api/upload');
+      const r3 = await request(limitedApp.app).post('/api/upload');
+      assert.notEqual(r1.status, 429);
+      assert.notEqual(r2.status, 429);
+      assert.equal(r3.status, 429);
+      assert.equal(r3.body.code, 'RATE_LIMITED');
+    } finally {
+      await limitedApp.close();
+    }
+  } finally {
+    await instance.close();
+    fs.rmSync(dirs.base, { recursive: true, force: true });
+  }
+});

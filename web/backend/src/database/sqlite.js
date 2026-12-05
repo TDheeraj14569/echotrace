@@ -38,6 +38,8 @@ function createSqliteStore(dbPath) {
     throw new Error(`Refusing to open or overwrite SQLite database '${dbPath}': ${err.message}`);
   }
 
+  let closed = false;
+
   const migrate = db.transaction(() => {
     db.exec(`
       CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -49,7 +51,7 @@ function createSqliteStore(dbPath) {
         id TEXT PRIMARY KEY,
         name TEXT NOT NULL,
         status TEXT NOT NULL CHECK(status IN ('pending', 'running', 'completed', 'failed', 'cancelled')),
-        stage TEXT NOT NULL DEFAULT 'queued',
+        stage TEXT NOT NULL DEFAULT 'uploaded',
         config_json TEXT NOT NULL,
         manifest_path TEXT,
         storage_dir TEXT NOT NULL,
@@ -159,10 +161,20 @@ function createSqliteStore(dbPath) {
       LIMIT @limit OFFSET @offset
     `),
     countJobs: db.prepare('SELECT COUNT(*) AS count FROM jobs'),
+    countJobsByStatus: db.prepare('SELECT COUNT(*) AS count FROM jobs WHERE status = ?'),
     getJobFiles: db.prepare('SELECT * FROM job_files WHERE job_id = ? ORDER BY role DESC, display_path ASC'),
     getJobFileById: db.prepare('SELECT * FROM job_files WHERE job_id = ? AND id = ?'),
     updateConfigAndStage: db.prepare(`
       UPDATE jobs SET config_json = @config_json, updated_at = @updated_at WHERE id = @id
+    `),
+    markQueued: db.prepare(`
+      UPDATE jobs SET stage = 'queued', updated_at = @updated_at
+      WHERE id = @id AND status = 'pending' AND cancel_requested = 0
+    `),
+    listInterruptedQueued: db.prepare(`
+      SELECT id FROM jobs
+      WHERE status = 'pending' AND stage = 'queued' AND cancel_requested = 0
+      ORDER BY created_at ASC, rowid ASC
     `),
     updateTransition: db.prepare(`
       UPDATE jobs
@@ -206,6 +218,10 @@ function createSqliteStore(dbPath) {
       WHERE job_id = @job_id AND role = @role AND display_path = @display_path
     `),
     deleteJob: db.prepare('DELETE FROM jobs WHERE id = ?'),
+    selectExpiredJobs: db.prepare(`
+      SELECT id, storage_dir FROM jobs
+      WHERE status IN ('completed', 'failed', 'cancelled') AND updated_at < ?
+    `),
     recoverStaleRunning: db.prepare(`
       UPDATE jobs
       SET status = 'failed',
@@ -230,6 +246,10 @@ function createSqliteStore(dbPath) {
   function recoverStaleJobs() {
     const info = stmts.recoverStaleRunning.run({ now: new Date().toISOString() });
     return info.changes;
+  }
+
+  function listInterruptedQueuedJobIds() {
+    return stmts.listInterruptedQueued.all().map((r) => r.id);
   }
 
   const createJobWithFiles = db.transaction((jobRecord, fileRecords) => {
@@ -304,12 +324,22 @@ function createSqliteStore(dbPath) {
     return true;
   });
 
+  const purgeExpiredJobs = db.transaction((olderThanIso) => {
+    const expired = stmts.selectExpiredJobs.all(olderThanIso);
+    for (const row of expired) {
+      stmts.deleteJob.run(row.id);
+    }
+    return expired;
+  });
+
   return {
     raw: db,
     recoverStaleJobs,
+    listInterruptedQueuedJobIds,
     createJobWithFiles,
     transitionJob,
     saveCompletedAnalysis,
+    purgeExpiredJobs,
     getJob: (id) => stmts.getJob.get(id) || null,
     getJobMeta: (id) => stmts.getJobMeta.get(id) || null,
     getJobFiles: (id) => stmts.getJobFiles.all(id),
@@ -322,13 +352,21 @@ function createSqliteStore(dbPath) {
       }
       return stmts.listJobs.all({ limit: safeLimit, offset: safeOffset });
     },
-    countJobs: () => stmts.countJobs.get().count,
+    countJobs: ({ status = '' } = {}) => {
+      if (status && JOB_STATUSES.includes(status)) {
+        return stmts.countJobsByStatus.get(status).count;
+      }
+      return stmts.countJobs.get().count;
+    },
     updateJobConfig: (id, config) => {
       stmts.updateConfigAndStage.run({
         id,
         config_json: JSON.stringify(config),
         updated_at: new Date().toISOString(),
       });
+    },
+    markJobQueued: (id) => {
+      stmts.markQueued.run({ id, updated_at: new Date().toISOString() });
     },
     setManifestPath: (id, manifestPath) => {
       stmts.setManifestPath.run({ id, manifest_path: manifestPath, updated_at: new Date().toISOString() });
@@ -358,12 +396,14 @@ function createSqliteStore(dbPath) {
       }));
     },
     ping: () => {
+      if (closed || !db.open) return false;
       const row = db.prepare('SELECT 1 AS ok').get();
       return row && row.ok === 1;
     },
     close: () => {
-      if (db.open) {
+      if (!closed && db.open) {
         db.close();
+        closed = true;
       }
     },
   };

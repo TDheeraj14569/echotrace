@@ -57,11 +57,18 @@ public:
                                             std::string_view node_type,
                                             const SyntaxTree& tree) const = 0;
 
-    /// Extract normalized lexical tokens (with raw_text and byte offsets) over [root].
-    std::vector<Token> extract_tokens(const SyntaxTree& tree, TSNode root) const;
+    /// Extract normalized lexical tokens into [pool] over [root], honoring [norm_opts].
+    std::vector<Token> extract_tokens(
+        const SyntaxTree& tree,
+        TSNode root,
+        SymbolPool& pool,
+        const normalization::NormalizationOptions& norm_opts = {}) const;
 
-    /// Extract canonical AST structural symbol sequence over [root].
-    std::vector<AstSymbol> extract_canonical_ast(const SyntaxTree& tree, TSNode root) const;
+    /// Extract canonical AST structural symbol sequence into [pool] over [root].
+    std::vector<AstSymbol> extract_canonical_ast(
+        const SyntaxTree& tree,
+        TSNode root,
+        SymbolPool& pool) const;
 
     /// Extract normalized functions/methods/constructors with both token and AST fingerprints.
     std::vector<FunctionUnit> extract_functions(

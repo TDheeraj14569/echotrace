@@ -12,6 +12,7 @@
 #include "echotrace/similarity/similarity.hpp"
 #include "echotrace/utilities/io.hpp"
 #include "echotrace/utilities/text.hpp"
+#include "echotrace/utilities/thread_pool.hpp"
 
 #include <nlohmann/json.hpp>
 
@@ -53,7 +54,9 @@ struct Cli
     std::size_t window = 4;
     std::size_t threads = 0; // 0 == auto
     double threshold = 0.0;
+    bool has_threshold = false;
     std::size_t top_n = 0;   // 0 == all
+    std::size_t max_file_bytes = 16ULL * 1024ULL * 1024ULL;
 
     analysis::ComparisonMode mode = analysis::ComparisonMode::Indexed;
     SimilarityMode similarity_mode = SimilarityMode::Hybrid;
@@ -237,10 +240,12 @@ Cli parse_args(int argc, char* argv[])
         else if (starts_with(arg, "--w=")) cli.window = parse_uint(arg.substr(4), "--w", false);
         else if (arg == "--threads" || arg == "-j") cli.threads = parse_uint(take_next(arg), arg, true);
         else if (starts_with(arg, "--threads=")) cli.threads = parse_uint(arg.substr(10), "--threads", true);
-        else if (arg == "--threshold" || arg == "--min") cli.threshold = parse_percent(take_next(arg), arg);
-        else if (starts_with(arg, "--threshold=")) cli.threshold = parse_percent(arg.substr(12), "--threshold");
+        else if (arg == "--threshold" || arg == "--min") { cli.threshold = parse_percent(take_next(arg), arg); cli.has_threshold = true; }
+        else if (starts_with(arg, "--threshold=")) { cli.threshold = parse_percent(arg.substr(12), "--threshold"); cli.has_threshold = true; }
         else if (arg == "--top" || arg == "--top-n") cli.top_n = parse_uint(take_next(arg), arg, true);
         else if (starts_with(arg, "--top=")) cli.top_n = parse_uint(arg.substr(6), "--top", true);
+        else if (arg == "--max-file-bytes") cli.max_file_bytes = parse_uint(take_next(arg), arg, true);
+        else if (starts_with(arg, "--max-file-bytes=")) cli.max_file_bytes = parse_uint(arg.substr(17), "--max-file-bytes", true);
         else if (arg == "--mode") cli.mode = parse_comparison_mode(take_next(arg));
         else if (starts_with(arg, "--mode=")) cli.mode = parse_comparison_mode(arg.substr(7));
         else if (arg == "--similarity") cli.similarity_mode = parse_similarity_mode(take_next(arg));
@@ -315,12 +320,13 @@ void print_usage(std::ostream& out, std::string_view exe)
         << "  -w, --window N                 winnowing window >= 1 (default: 4)\n"
         << "  --threshold, --min PCT         minimum similarity percentage [0,100] (default: 0)\n"
         << "  --top N                        keep top N matches, 0 = all (default: 0)\n"
+        << "  --max-file-bytes N             skip files larger than N bytes, 0 = unlimited (default: 16777216)\n"
         << "  -j, --threads N                worker threads, 0 = auto (default: 0)\n"
         << "  --baseline PATH                starter/boilerplate file or directory\n"
         << "  --language LANG                force language (c|cpp|python|java|js|ts)\n"
         << "  --header-language c|cpp        default handling for .h headers (default: c)\n"
         << "  --manifest FILE                JSON manifest mapping collision-safe paths\n"
-        << "  --no-normalize                 disable redundant-paren collapsing\n\n"
+        << "  --no-normalize                 disable identifier/literal/type normalization & paren collapsing\n\n"
         << "Benchmark options:\n"
         << "  --files N                      synthetic benchmark files (default: 40)\n"
         << "  --lines N                      approximate lines per file (default: 60)\n"
@@ -346,12 +352,12 @@ std::string now_iso()
     const std::time_t t = std::chrono::system_clock::to_time_t(now);
     std::tm tm{};
 #ifdef _WIN32
-    localtime_s(&tm, &t);
+    gmtime_s(&tm, &t);
 #else
-    localtime_r(&t, &tm);
+    gmtime_r(&t, &tm);
 #endif
     std::ostringstream os;
-    os << std::put_time(&tm, "%Y-%m-%dT%H:%M:%S");
+    os << std::put_time(&tm, "%Y-%m-%dT%H:%M:%SZ");
     return os.str();
 }
 
@@ -365,11 +371,15 @@ analysis::AnalysisOptions build_analysis_options(const Cli& cli)
     opts.threads = cli.threads;
     opts.threshold = cli.threshold;
     opts.top_n = cli.top_n;
+    opts.max_file_bytes = cli.max_file_bytes;
     opts.mode = cli.mode;
     opts.similarity_mode = cli.similarity_mode;
     opts.weight_token = cli.weight_token;
     opts.weight_ast = cli.weight_ast;
     opts.normalization.collapse_redundant_parens = !cli.no_normalize;
+    opts.normalization.normalize_identifiers = !cli.no_normalize;
+    opts.normalization.normalize_literals = !cli.no_normalize;
+    opts.normalization.normalize_types = !cli.no_normalize;
     opts.detection.force_language = cli.force_language;
     opts.detection.header_default = cli.header_default;
     opts.baseline_path = cli.baseline;
@@ -388,6 +398,47 @@ void write_or_print(const std::string& output_path, const std::string& content)
     }
 }
 
+ParsedSource read_and_parse_bounded(const std::string& path,
+                                    const std::string& disp,
+                                    const analysis::AnalysisOptions& opts,
+                                    const ParseOptions& po)
+{
+    const Language lang = detect_language(disp, opts.detection);
+    try
+    {
+        if (opts.max_file_bytes > 0)
+        {
+            std::error_code ec;
+            const auto fsz = stdfs::file_size(stdfs::path(path), ec);
+            if (!ec && fsz > opts.max_file_bytes)
+            {
+                ParsedSource skipped;
+                skipped.path = text::normalize_slashes(disp);
+                skipped.size_bytes = static_cast<std::size_t>(fsz);
+                skipped.language = lang;
+                skipped.parse_status = ParseStatus::Empty;
+                skipped.evidence_status = EvidenceStatus::InsufficientEvidence;
+                skipped.warnings.push_back(
+                    "skipped oversized file '" + skipped.path + "' (" +
+                    std::to_string(fsz) + " bytes exceeds limit " +
+                    std::to_string(opts.max_file_bytes) + ")");
+                return skipped;
+            }
+        }
+        return parse_source(io::read_file(path), lang, disp, po);
+    }
+    catch (const std::exception& ex)
+    {
+        ParsedSource failed;
+        failed.path = text::normalize_slashes(disp);
+        failed.language = lang;
+        failed.parse_status = ParseStatus::Empty;
+        failed.evidence_status = EvidenceStatus::InsufficientEvidence;
+        failed.warnings.push_back("failed reading '" + failed.path + "': " + ex.what());
+        return failed;
+    }
+}
+
 int run_self_test(const Cli& cli)
 {
     const auto opts = build_analysis_options(cli);
@@ -396,6 +447,7 @@ int run_self_test(const Cli& cli)
     po.window = opts.window;
     po.ast_k = opts.ast_k;
     po.ast_window = opts.ast_window;
+    po.normalization = opts.normalization;
 
     auto check_pair = [&](const char* label, const char* a_src, const char* b_src, Language lang, double min_expected, double max_expected)
     {
@@ -439,8 +491,16 @@ int run_self_test(const Cli& cli)
 analysis::AnalysisResult run_from_manifest(const Cli& cli, const analysis::AnalysisOptions& opts)
 {
     const std::string raw = io::read_file(cli.manifest);
-    const auto j = nlohmann::json::parse(raw);
-    if (!j.contains("files") || !j["files"].is_array())
+    nlohmann::json j;
+    try
+    {
+        j = nlohmann::json::parse(raw);
+    }
+    catch (const nlohmann::json::parse_error& ex)
+    {
+        throw std::invalid_argument("invalid manifest JSON: " + std::string(ex.what()));
+    }
+    if (!j.is_object() || !j.contains("files") || !j["files"].is_array())
     {
         throw std::invalid_argument("manifest JSON must contain a 'files' array");
     }
@@ -453,17 +513,30 @@ analysis::AnalysisResult run_from_manifest(const Cli& cli, const analysis::Analy
     po.normalization = opts.normalization;
     po.detection = opts.detection;
 
-    std::vector<ParsedSource> baseline_docs;
+    const std::size_t workers = resolve_worker_count(opts.threads);
+
+    std::vector<std::pair<std::string, std::string>> base_specs;
     if (j.contains("baseline") && j["baseline"].is_array())
     {
+        base_specs.reserve(j["baseline"].size());
         for (const auto& item : j["baseline"])
         {
-            const std::string path = item.at("path").get<std::string>();
+            if (!item.is_object() || !item.contains("path") || !item["path"].is_string())
+            {
+                throw std::invalid_argument("manifest baseline entries must contain a string 'path'");
+            }
+            const std::string path = item["path"].get<std::string>();
             const std::string disp = item.value("display", stdfs::path(path).filename().string());
-            const Language lang = detect_language(disp, opts.detection);
-            baseline_docs.push_back(parse_source(io::read_file(path), lang, disp, po));
+            base_specs.emplace_back(path, disp);
         }
     }
+
+    std::vector<ParsedSource> baseline_docs(base_specs.size());
+    parallel_for_indices(base_specs.size(), workers, [&](std::size_t i)
+    {
+        baseline_docs[i] = read_and_parse_bounded(base_specs[i].first, base_specs[i].second, opts, po);
+    });
+
     analysis::BaselineCorpus base_corpus;
     if (!baseline_docs.empty())
     {
@@ -474,24 +547,39 @@ analysis::AnalysisResult run_from_manifest(const Cli& cli, const analysis::Analy
         base_corpus = analysis::load_baseline(opts.baseline_path, po);
     }
 
-    std::vector<ParsedSource> srcs;
+    std::vector<std::pair<std::string, std::string>> file_specs;
+    file_specs.reserve(j["files"].size());
     for (const auto& item : j["files"])
     {
-        const std::string path = item.at("path").get<std::string>();
+        if (!item.is_object() || !item.contains("path") || !item["path"].is_string())
+        {
+            throw std::invalid_argument("manifest file entries must contain a string 'path'");
+        }
+        const std::string path = item["path"].get<std::string>();
         const std::string disp = item.value("display", stdfs::path(path).filename().string());
-        const Language lang = detect_language(disp, opts.detection);
-        srcs.push_back(parse_source(io::read_file(path), lang, disp, po));
+        file_specs.emplace_back(path, disp);
     }
-    if (srcs.empty())
+
+    if (file_specs.empty())
     {
-        throw std::runtime_error("manifest contains no submission files");
+        throw std::invalid_argument("manifest contains no submission files");
     }
+
+    std::vector<ParsedSource> srcs(file_specs.size());
+    parallel_for_indices(file_specs.size(), workers, [&](std::size_t i)
+    {
+        srcs[i] = read_and_parse_bounded(file_specs[i].first, file_specs[i].second, opts, po);
+    });
 
     return analysis::analyze(std::move(srcs), opts, base_corpus.empty() ? nullptr : &base_corpus);
 }
 
 int run_analyze_or_compare(const Cli& cli, bool compare_two)
 {
+    // Validate output format upfront before doing heavy parsing/analysis work.
+    const std::string fmt_str = cli.format.empty() ? "text" : cli.format;
+    const auto format = reporting::parse_format(fmt_str);
+
     const auto start = std::chrono::steady_clock::now();
     auto opts = build_analysis_options(cli);
     if (compare_two)
@@ -550,8 +638,7 @@ int run_analyze_or_compare(const Cli& cli, bool compare_two)
             {
                 throw std::invalid_argument("cannot mix directories and multiple file arguments ('" + p + "')");
             }
-            const Language lang = detect_language(p, opts.detection);
-            srcs.push_back(parse_source(io::read_file(p), lang, text::normalize_slashes(p), po));
+            srcs.push_back(read_and_parse_bounded(p, text::normalize_slashes(p), opts, po));
         }
 
         root_label = compare_two ? (cli.paths[0] + " vs " + cli.paths[1]) : "files";
@@ -560,9 +647,6 @@ int run_analyze_or_compare(const Cli& cli, bool compare_two)
 
     const auto end = std::chrono::steady_clock::now();
     const double wall_ms = std::chrono::duration<double, std::milli>(end - start).count();
-
-    const std::string fmt_str = cli.format.empty() ? "text" : cli.format;
-    const auto format = reporting::parse_format(fmt_str);
 
     reporting::ReportMeta meta;
     meta.root = root_label;
@@ -596,27 +680,30 @@ int run_analyze_or_compare(const Cli& cli, bool compare_two)
 
 int run_benchmark_cmd(const Cli& cli)
 {
+    const std::string fmt = text::to_lower(cli.format.empty() ? "text" : cli.format);
+    if (fmt != "json" && fmt != "text" && fmt != "txt")
+    {
+        throw std::invalid_argument("benchmark supports --format text or json");
+    }
+
     analysis::BenchmarkConfig cfg;
     cfg.files = cli.bench_files;
     cfg.lines_per_file = cli.bench_lines;
+    cfg.k = cli.k;
+    cfg.window = cli.window;
     cfg.seed = cli.bench_seed;
     cfg.threads = cli.threads;
-    cfg.detection_threshold = (cli.threshold > 0.0) ? cli.threshold : 35.0;
+    cfg.detection_threshold = cli.has_threshold ? cli.threshold : 35.0;
     cfg.similarity_mode = cli.similarity_mode;
 
     const auto report = analysis::run_benchmark_suite(cfg);
-    const std::string fmt = text::to_lower(cli.format.empty() ? "text" : cli.format);
     if (fmt == "json")
     {
         write_or_print(cli.output, analysis::render_benchmark_json(report));
     }
-    else if (fmt == "text" || fmt == "txt")
-    {
-        write_or_print(cli.output, analysis::render_benchmark_text(report));
-    }
     else
     {
-        throw std::invalid_argument("benchmark supports --format text or json");
+        write_or_print(cli.output, analysis::render_benchmark_text(report));
     }
     return 0;
 }

@@ -1,6 +1,8 @@
 #ifndef ECHOTRACE_FINGERPRINT_HASH_HPP
 #define ECHOTRACE_FINGERPRINT_HASH_HPP
 
+#include "echotrace/core/types.hpp"
+
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -44,6 +46,18 @@ std::vector<DualHashState> rolling_dual_states(const std::vector<std::string>& t
 std::vector<std::uint64_t> rolling_token_hashes(const std::vector<std::string>& tokens,
                                                 std::size_t k,
                                                 std::uint64_t domain_tag = 0);
+
+/// Compute 64-bit rolling hashes over interned Token spans without string copies.
+std::vector<std::uint64_t> rolling_token_hashes(const std::vector<Token>& tokens,
+                                                const SymbolPool& pool,
+                                                std::size_t k,
+                                                std::uint64_t domain_tag = 0);
+
+/// Compute 64-bit rolling hashes over interned AstSymbol spans without string copies.
+std::vector<std::uint64_t> rolling_ast_hashes(const std::vector<AstSymbol>& ast_symbols,
+                                              const SymbolPool& pool,
+                                              std::size_t k,
+                                              std::uint64_t domain_tag = 0);
 
 } // namespace echotrace::hash
 

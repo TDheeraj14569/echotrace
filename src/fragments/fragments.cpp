@@ -1,6 +1,8 @@
 #include "echotrace/fragments/fragments.hpp"
 
 #include <algorithm>
+#include <cstdlib>
+#include <cstring>
 #include <utility>
 #include <vector>
 
@@ -14,121 +16,180 @@ struct RawRegion
 {
     std::uint64_t anchor_hash = 0;
     std::size_t a_start = 0;
-    std::size_t a_end = 0;
+    std::size_t a_end = 0; // exclusive index in token or ast vector
     std::size_t b_start = 0;
     std::size_t b_end = 0;
     std::size_t anchor_count = 1;
 };
 
-struct ByteSpan
+void span_for_tokens(const ParsedSource& s,
+                     std::size_t first,
+                     std::size_t end_exclusive,
+                     std::size_t& out_offset,
+                     std::size_t& out_length,
+                     std::size_t& sl,
+                     std::size_t& sc,
+                     std::size_t& el,
+                     std::size_t& ec)
 {
-    std::size_t offset = 0;
-    std::size_t length = 0;
-    std::size_t start_line = 1;
-    std::size_t start_col = 1;
-    std::size_t end_line = 1;
-    std::size_t end_col = 1;
-    bool valid = false;
-};
-
-ByteSpan span_for_tokens(const ParsedSource& s, std::size_t first, std::size_t end_exclusive)
-{
-    if (s.token_spans.empty() || first >= end_exclusive || end_exclusive > s.token_spans.size())
+    if (s.tokens.empty() || first >= end_exclusive || end_exclusive > s.tokens.size())
     {
-        return {};
+        out_offset = 0;
+        out_length = 0;
+        sl = sc = el = ec = 1;
+        return;
     }
-    const auto& beg = s.token_spans[first];
-    const auto& fin = s.token_spans[end_exclusive - 1];
-    if (beg.offset > s.source.size() || fin.offset + fin.length > s.source.size())
-    {
-        return {};
-    }
-    ByteSpan sp;
-    sp.offset = beg.offset;
-    sp.length = (fin.offset + fin.length) - beg.offset;
-    sp.start_line = beg.start_line;
-    sp.start_col = beg.start_col;
-    sp.end_line = fin.end_line;
-    sp.end_col = fin.end_col;
-    sp.valid = true;
-    return sp;
+    const auto& beg = s.tokens[first];
+    const auto& fin = s.tokens[end_exclusive - 1];
+    out_offset = beg.offset;
+    const std::size_t end_byte = static_cast<std::size_t>(fin.offset) + static_cast<std::size_t>(fin.length);
+    out_length = (end_byte >= out_offset) ? (end_byte - out_offset) : 0;
+    sl = beg.start_line;
+    sc = beg.start_col;
+    el = fin.end_line;
+    ec = fin.end_col;
 }
 
-std::string safe_utf8_snippet(const std::string& src,
-                              std::size_t offset,
-                              std::size_t length,
+void span_for_ast(const ParsedSource& s,
+                  std::size_t first,
+                  std::size_t end_exclusive,
+                  std::size_t& out_offset,
+                  std::size_t& out_length,
+                  std::size_t& sl,
+                  std::size_t& sc,
+                  std::size_t& el,
+                  std::size_t& ec)
+{
+    if (s.ast_symbols.empty() || first >= end_exclusive || end_exclusive > s.ast_symbols.size())
+    {
+        out_offset = 0;
+        out_length = 0;
+        sl = sc = el = ec = 1;
+        return;
+    }
+
+    std::size_t min_off = s.source.size();
+    std::size_t max_end = 0;
+    for (std::size_t idx = first; idx < end_exclusive; ++idx)
+    {
+        const auto& sym = s.ast_symbols[idx];
+        const std::size_t off = std::min<std::size_t>(sym.offset, s.source.size());
+        const std::size_t end = std::min<std::size_t>(
+            static_cast<std::size_t>(sym.offset) + static_cast<std::size_t>(sym.length),
+            s.source.size());
+        if (sym.length > 0 || off > 0)
+        {
+            min_off = std::min(min_off, off);
+            max_end = std::max(max_end, end);
+        }
+    }
+    if (max_end <= min_off)
+    {
+        min_off = std::min<std::size_t>(s.ast_symbols[first].offset, s.source.size());
+        max_end = min_off;
+    }
+
+    out_offset = min_off;
+    out_length = max_end - min_off;
+    const auto [s_line, s_col] = s.line_index.line_col(min_off);
+    const auto [e_line, e_col] = s.line_index.line_col(max_end);
+    sl = s_line;
+    sc = s_col;
+    el = e_line;
+    ec = e_col;
+}
+
+std::string safe_utf8_snippet(std::string_view src,
+                              std::size_t off,
+                              std::size_t len,
                               std::size_t max_bytes)
 {
-    if (offset >= src.size())
+    if (off >= src.size() || len == 0)
     {
         return {};
     }
-    std::size_t avail = std::min(length, src.size() - offset);
-    if (avail <= max_bytes)
+    const std::size_t clamped_len = std::min(len, src.size() - off);
+    if (clamped_len <= max_bytes || max_bytes == 0)
     {
-        return src.substr(offset, avail);
+        return std::string(src.substr(off, clamped_len));
     }
-    // Truncate cleanly without splitting a multi-byte UTF-8 codepoint.
+
     std::size_t cut = max_bytes;
-    while (cut > 0 && (static_cast<unsigned char>(src[offset + cut]) & 0xC0) == 0x80)
+    while (cut > 0 && (static_cast<unsigned char>(src[off + cut]) & 0xC0) == 0x80)
     {
         --cut;
     }
-    return src.substr(offset, cut);
+    std::string s(src.substr(off, cut));
+    s += "\n... (truncated)";
+    return s;
 }
 
 bool diagonal_already_covered(const std::vector<RawRegion>& regions,
                               std::size_t pa,
                               std::size_t pb,
-                              std::size_t k_match) noexcept
+                              std::size_t k) noexcept
 {
     for (const auto& r : regions)
     {
-        if (pa >= r.a_start && pa + k_match <= r.a_end &&
-            pb >= r.b_start && pb + k_match <= r.b_end &&
-            (pa - r.a_start) == (pb - r.b_start))
+        if (pa >= r.a_start && pa + k <= r.a_end &&
+            pb >= r.b_start && pb + k <= r.b_end)
         {
-            return true;
+            const std::size_t rel_a = pa - r.a_start;
+            const std::size_t rel_b = pb - r.b_start;
+            if (rel_a == rel_b)
+            {
+                return true;
+            }
         }
     }
     return false;
 }
 
-} // namespace
-
-ReconstructionResult reconstruct_matched_regions(const ParsedSource& a,
-                                                 const ParsedSource& b,
-                                                 const FragmentOptions& opts)
+template <typename Accessor>
+ReconstructionResult reconstruct_channel(const ParsedSource& a,
+                                         const ParsedSource& b,
+                                         const fingerprint::FingerprintResult& fp_a,
+                                         const fingerprint::FingerprintResult& fp_b,
+                                         std::size_t stream_len_a,
+                                         std::size_t stream_len_b,
+                                         bool ast_mode,
+                                         Accessor&& sym_at,
+                                         const FragmentOptions& opts)
 {
     ReconstructionResult res;
-    if (a.tokens.empty() || b.tokens.empty() ||
-        a.effective_token_fp.set.empty() || b.effective_token_fp.set.empty())
+    if (stream_len_a == 0 || stream_len_b == 0 ||
+        fp_a.set.empty() || fp_b.set.empty() ||
+        fp_a.sorted_picks.empty() || fp_b.sorted_picks.empty())
     {
         return res;
     }
 
     const std::size_t k_match = std::min(
-        std::max<std::size_t>(1, a.effective_token_fp.effective_k),
-        std::max<std::size_t>(1, b.effective_token_fp.effective_k));
+        std::max<std::size_t>(1, fp_a.effective_k),
+        std::max<std::size_t>(1, fp_b.effective_k));
 
-    // Deterministic list of shared fingerprint hashes ordered by first position in A, then hash.
     struct AnchorHash
     {
         std::size_t first_pos_a = 0;
         std::uint64_t hash = 0;
     };
     std::vector<AnchorHash> shared;
-    shared.reserve(std::min(a.effective_token_fp.set.size(), b.effective_token_fp.set.size()));
+    shared.reserve(std::min(fp_a.set.size(), fp_b.set.size()));
 
-    for (const auto& [h, pos_list_a] : a.effective_token_fp.index)
+    for (const auto h : fp_a.set)
     {
-        if (b.effective_token_fp.index.find(h) == b.effective_token_fp.index.end())
+        if (!fp_b.set.contains(h))
         {
             continue;
         }
-        if (pos_list_a.empty()) continue;
-        const std::size_t min_pa = *std::min_element(pos_list_a.begin(), pos_list_a.end());
-        shared.push_back({min_pa, h});
+        const auto [lo_a, hi_a] = fp_a.anchor_range(h);
+        if (lo_a == hi_a) continue;
+        shared.push_back({static_cast<std::size_t>(lo_a->pos), h});
+    }
+
+    if (shared.empty())
+    {
+        return res;
     }
 
     std::sort(shared.begin(), shared.end(),
@@ -139,35 +200,38 @@ ReconstructionResult reconstruct_matched_regions(const ParsedSource& a,
               });
 
     std::vector<RawRegion> raw_regions;
+    raw_regions.reserve(std::min<std::size_t>(shared.size(), 128));
 
+    const std::size_t raw_cap = (opts.max_regions > 0) ? (opts.max_regions * 8) : 512;
     for (const auto& item : shared)
     {
-        auto pos_a = a.effective_token_fp.index.at(item.hash);
-        auto pos_b = b.effective_token_fp.index.at(item.hash);
-        std::sort(pos_a.begin(), pos_a.end());
-        std::sort(pos_b.begin(), pos_b.end());
+        if (raw_regions.size() >= raw_cap) break;
+        const auto [lo_a, hi_a] = fp_a.anchor_range(item.hash);
+        const auto [lo_b, hi_b] = fp_b.anchor_range(item.hash);
+        if (lo_a == hi_a || lo_b == hi_b) continue;
 
         std::size_t checked_for_hash = 0;
-        for (const std::size_t pa : pos_a)
+        for (const auto* it_a = lo_a; it_a != hi_a; ++it_a)
         {
-            if (checked_for_hash >= opts.max_anchors_per_hash) break;
-            if (pa + k_match > a.tokens.size()) continue;
+            if (checked_for_hash >= opts.max_anchors_per_hash || raw_regions.size() >= raw_cap) break;
+            const std::size_t pa = it_a->pos;
+            if (pa + k_match > stream_len_a) continue;
 
-            for (const std::size_t pb : pos_b)
+            for (const auto* it_b = lo_b; it_b != hi_b; ++it_b)
             {
-                if (checked_for_hash >= opts.max_anchors_per_hash) break;
-                if (pb + k_match > b.tokens.size()) continue;
+                if (checked_for_hash >= opts.max_anchors_per_hash || raw_regions.size() >= raw_cap) break;
+                const std::size_t pb = it_b->pos;
+                if (pb + k_match > stream_len_b) continue;
 
                 if (diagonal_already_covered(raw_regions, pa, pb, k_match))
                 {
                     continue;
                 }
 
-                // Step 2: Verify exact normalized token sequence (reject hash collisions).
                 bool match = true;
                 for (std::size_t t = 0; t < k_match; ++t)
                 {
-                    if (a.tokens[pa + t] != b.tokens[pb + t])
+                    if (sym_at(a, pa + t) != sym_at(b, pb + t))
                     {
                         match = false;
                         break;
@@ -178,10 +242,9 @@ ReconstructionResult reconstruct_matched_regions(const ParsedSource& a,
                     continue;
                 }
 
-                // Step 3: Extend left and right across matching normalized tokens.
                 std::size_t la = pa;
                 std::size_t lb = pb;
-                while (la > 0 && lb > 0 && a.tokens[la - 1] == b.tokens[lb - 1])
+                while (la > 0 && lb > 0 && sym_at(a, la - 1) == sym_at(b, lb - 1))
                 {
                     --la;
                     --lb;
@@ -189,7 +252,7 @@ ReconstructionResult reconstruct_matched_regions(const ParsedSource& a,
 
                 std::size_t ra = pa + k_match;
                 std::size_t rb = pb + k_match;
-                while (ra < a.tokens.size() && rb < b.tokens.size() && a.tokens[ra] == b.tokens[rb])
+                while (ra < stream_len_a && rb < stream_len_b && sym_at(a, ra) == sym_at(b, rb))
                 {
                     ++ra;
                     ++rb;
@@ -206,10 +269,9 @@ ReconstructionResult reconstruct_matched_regions(const ParsedSource& a,
         return res;
     }
 
-    // Track exact verified token coverage without double-counting overlaps or gap edits.
-    std::vector<char> cov_a(a.tokens.size(), 0);
-    std::vector<char> cov_b(b.tokens.size(), 0);
-    std::vector<char> raw_match_a(a.tokens.size(), 0);
+    std::vector<char> cov_a(stream_len_a, 0);
+    std::vector<char> cov_b(stream_len_b, 0);
+    std::vector<char> raw_match_a(stream_len_a, 0);
 
     for (const auto& r : raw_regions)
     {
@@ -218,9 +280,10 @@ ReconstructionResult reconstruct_matched_regions(const ParsedSource& a,
         {
             cov_a[r.a_start + t] = 1;
             cov_b[r.b_start + t] = 1;
-            if (r.a_start + t < a.raw_tokens.size() &&
-                r.b_start + t < b.raw_tokens.size() &&
-                a.raw_tokens[r.a_start + t] == b.raw_tokens[r.b_start + t])
+            if (!ast_mode &&
+                r.a_start + t < a.tokens.size() &&
+                r.b_start + t < b.tokens.size() &&
+                a.raw_token_text(r.a_start + t) == b.raw_token_text(r.b_start + t))
             {
                 raw_match_a[r.a_start + t] = 1;
             }
@@ -241,28 +304,31 @@ ReconstructionResult reconstruct_matched_regions(const ParsedSource& a,
         if (c != 0) ++res.matched_tokens_b;
     }
 
-    res.coverage_a = (100.0 * static_cast<double>(res.matched_tokens_a)) / static_cast<double>(a.tokens.size());
-    res.coverage_b = (100.0 * static_cast<double>(res.matched_tokens_b)) / static_cast<double>(b.tokens.size());
-    res.raw_lexical_match_ratio = (res.matched_tokens_a > 0)
+    res.coverage_a = (100.0 * static_cast<double>(res.matched_tokens_a)) / static_cast<double>(stream_len_a);
+    res.coverage_b = (100.0 * static_cast<double>(res.matched_tokens_b)) / static_cast<double>(stream_len_b);
+    res.raw_lexical_match_ratio = (!ast_mode && res.matched_tokens_a > 0)
         ? static_cast<double>(exact_raw_tokens) / static_cast<double>(res.matched_tokens_a)
         : 0.0;
 
-    // Sort deterministically by source order in A, then B, longest first on ties.
     std::sort(raw_regions.begin(), raw_regions.end(),
               [](const RawRegion& x, const RawRegion& y)
               {
                   if (x.a_start != y.a_start) return x.a_start < y.a_start;
                   if (x.b_start != y.b_start) return x.b_start < y.b_start;
-                  if (x.a_end != y.a_end)     return x.a_end > y.a_end;
-                  return x.b_end > y.b_end;
+                  return (x.a_end - x.a_start) > (y.a_end - y.a_start);
               });
 
-    // Eliminate strictly redundant/subsumed regions and merge nearby co-linear regions.
+    // Merge strictly colinear adjacent regions with diagonal drift check so minor
+    // renames/edits coalesce cleanly without leaping across unrelated functions.
     std::vector<RawRegion> merged;
-    merged.push_back(raw_regions[0]);
-    for (std::size_t i = 1; i < raw_regions.size(); ++i)
+    merged.reserve(raw_regions.size());
+    for (const auto& next : raw_regions)
     {
-        const auto& next = raw_regions[i];
+        if (merged.empty())
+        {
+            merged.push_back(next);
+            continue;
+        }
         auto& curr = merged.back();
 
         if (next.a_start >= curr.a_start && next.a_end <= curr.a_end &&
@@ -272,14 +338,23 @@ ReconstructionResult reconstruct_matched_regions(const ParsedSource& a,
             continue;
         }
 
-        const bool a_close = next.a_start <= curr.a_end + opts.max_token_gap;
-        const bool b_ordered = (next.b_start + opts.max_token_gap >= curr.b_start) &&
-                               (next.b_start <= curr.b_end + opts.max_token_gap) &&
-                               (next.b_end >= curr.b_end || next.b_start >= curr.b_start);
-        if (a_close && b_ordered)
+        const std::ptrdiff_t gap_a = static_cast<std::ptrdiff_t>(next.a_start) -
+                                     static_cast<std::ptrdiff_t>(curr.a_end);
+        const std::ptrdiff_t gap_b = static_cast<std::ptrdiff_t>(next.b_start) -
+                                     static_cast<std::ptrdiff_t>(curr.b_end);
+        const std::ptrdiff_t max_gap = static_cast<std::ptrdiff_t>(opts.max_token_gap);
+        const std::ptrdiff_t max_drift = static_cast<std::ptrdiff_t>(opts.max_diagonal_drift);
+        const std::ptrdiff_t min_overlap = -std::min<std::ptrdiff_t>(2, static_cast<std::ptrdiff_t>(k_match));
+
+        const bool monotonic = (next.a_start >= curr.a_start && next.b_start >= curr.b_start &&
+                                next.a_end >= curr.a_end && next.b_end >= curr.b_end);
+        const bool gaps_bounded = (gap_a >= min_overlap && gap_a <= max_gap &&
+                                   gap_b >= min_overlap && gap_b <= max_gap);
+        const bool colinear = (std::abs(gap_a - gap_b) <= max_drift);
+
+        if (monotonic && gaps_bounded && colinear)
         {
             curr.a_end = std::max(curr.a_end, next.a_end);
-            curr.b_start = std::min(curr.b_start, next.b_start);
             curr.b_end = std::max(curr.b_end, next.b_end);
             curr.anchor_count += next.anchor_count;
         }
@@ -289,57 +364,101 @@ ReconstructionResult reconstruct_matched_regions(const ParsedSource& a,
         }
     }
 
-    const std::size_t emit_count = std::min(opts.max_regions, merged.size());
-    res.regions.reserve(emit_count);
-
-    for (std::size_t i = 0; i < emit_count; ++i)
+    if (opts.max_regions > 0 && merged.size() > opts.max_regions)
     {
-        const auto& r = merged[i];
-        const auto spa = span_for_tokens(a, r.a_start, r.a_end);
-        const auto spb = span_for_tokens(b, r.b_start, r.b_end);
-        if (!spa.valid || !spb.valid) continue;
+        merged.resize(opts.max_regions);
+    }
 
-        std::size_t region_matched_a = 0;
-        std::size_t region_exact_raw = 0;
-        for (std::size_t ti = r.a_start; ti < r.a_end; ++ti)
-        {
-            if (cov_a[ti] != 0)
-            {
-                ++region_matched_a;
-                if (raw_match_a[ti] != 0) ++region_exact_raw;
-            }
-        }
-        res.longest_region_tokens = std::max(res.longest_region_tokens, region_matched_a);
-
+    res.regions.reserve(merged.size());
+    for (const auto& r : merged)
+    {
         MatchedRegion mr;
         mr.anchor_hash = r.anchor_hash;
         mr.a_token_start = r.a_start;
         mr.a_token_end = r.a_end;
         mr.b_token_start = r.b_start;
         mr.b_token_end = r.b_end;
-
-        mr.a_offset = spa.offset;
-        mr.a_length = spa.length;
-        mr.a_start_line = spa.start_line;
-        mr.a_start_col = spa.start_col;
-        mr.a_end_line = spa.end_line;
-        mr.a_end_col = spa.end_col;
-
-        mr.b_offset = spb.offset;
-        mr.b_length = spb.length;
-        mr.b_start_line = spb.start_line;
-        mr.b_start_col = spb.start_col;
-        mr.b_end_line = spb.end_line;
-        mr.b_end_col = spb.end_col;
-
-        mr.matched_tokens = region_matched_a;
-        mr.exact_lexical_match = (region_matched_a > 0) &&
-                                 (region_matched_a == (r.a_end - r.a_start)) &&
-                                 (region_exact_raw == region_matched_a);
+        mr.matched_tokens = std::min(r.a_end - r.a_start, r.b_end - r.b_start);
         mr.anchor_count = r.anchor_count;
-        mr.a_text = safe_utf8_snippet(a.source, spa.offset, spa.length, opts.max_snippet_bytes);
-        mr.b_text = safe_utf8_snippet(b.source, spb.offset, spb.length, opts.max_snippet_bytes);
+        mr.evidence_channel = ast_mode ? "ast" : "token";
+        res.longest_region_tokens = std::max(res.longest_region_tokens, mr.matched_tokens);
+
+        if (ast_mode)
+        {
+            span_for_ast(a, r.a_start, r.a_end, mr.a_offset, mr.a_length,
+                         mr.a_start_line, mr.a_start_col, mr.a_end_line, mr.a_end_col);
+            span_for_ast(b, r.b_start, r.b_end, mr.b_offset, mr.b_length,
+                         mr.b_start_line, mr.b_start_col, mr.b_end_line, mr.b_end_col);
+            mr.exact_lexical_match = false;
+        }
+        else
+        {
+            span_for_tokens(a, r.a_start, r.a_end, mr.a_offset, mr.a_length,
+                            mr.a_start_line, mr.a_start_col, mr.a_end_line, mr.a_end_col);
+            span_for_tokens(b, r.b_start, r.b_end, mr.b_offset, mr.b_length,
+                            mr.b_start_line, mr.b_start_col, mr.b_end_line, mr.b_end_col);
+
+            bool raw_eq = (r.a_end - r.a_start) == (r.b_end - r.b_start);
+            if (raw_eq)
+            {
+                for (std::size_t t = 0; t < (r.a_end - r.a_start); ++t)
+                {
+                    if (a.raw_token_text(r.a_start + t) != b.raw_token_text(r.b_start + t))
+                    {
+                        raw_eq = false;
+                        break;
+                    }
+                }
+            }
+            mr.exact_lexical_match = raw_eq;
+        }
+
+        mr.a_text = safe_utf8_snippet(a.source, mr.a_offset, mr.a_length, opts.max_snippet_bytes);
+        mr.b_text = safe_utf8_snippet(b.source, mr.b_offset, mr.b_length, opts.max_snippet_bytes);
         res.regions.push_back(std::move(mr));
+    }
+
+    return res;
+}
+
+} // namespace
+
+ReconstructionResult reconstruct_matched_regions(const ParsedSource& a,
+                                                 const ParsedSource& b,
+                                                 const FragmentOptions& opts)
+{
+    auto token_acc = [](const ParsedSource& s, std::size_t idx) noexcept -> std::string_view
+    {
+        return s.token_text(idx);
+    };
+    auto ast_acc = [](const ParsedSource& s, std::size_t idx) noexcept -> std::string_view
+    {
+        return s.ast_symbol_text(idx);
+    };
+
+    if (opts.similarity_mode == SimilarityMode::Ast)
+    {
+        return reconstruct_channel(
+            a, b, a.effective_ast_fp(), b.effective_ast_fp(),
+            a.ast_symbols.size(), b.ast_symbols.size(), true, ast_acc, opts);
+    }
+
+    auto res = reconstruct_channel(
+        a, b, a.effective_token_fp(), b.effective_token_fp(),
+        a.tokens.size(), b.tokens.size(), false, token_acc, opts);
+
+    if (res.regions.empty() &&
+        opts.similarity_mode == SimilarityMode::Hybrid &&
+        !a.effective_ast_fp().set.empty() &&
+        !b.effective_ast_fp().set.empty())
+    {
+        auto ast_res = reconstruct_channel(
+            a, b, a.effective_ast_fp(), b.effective_ast_fp(),
+            a.ast_symbols.size(), b.ast_symbols.size(), true, ast_acc, opts);
+        if (!ast_res.regions.empty())
+        {
+            return ast_res;
+        }
     }
 
     return res;

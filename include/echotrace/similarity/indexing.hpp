@@ -21,12 +21,19 @@ struct InvertedIndex
 {
     struct LanguageIndex
     {
+        std::size_t document_count = 0;
         std::unordered_map<std::uint64_t, std::vector<std::size_t>> token_postings;
         std::unordered_map<std::uint64_t, std::vector<std::size_t>> ast_postings;
     };
 
     std::unordered_map<int, LanguageIndex> by_language;
     std::size_t total_files = 0;
+};
+
+struct IndexingOptions
+{
+    std::size_t min_docs_for_df_prune = 100;
+    double max_df_ratio = 0.75; // Prune postings present in >75% of large-language-group files
 };
 
 /// Build a language-partitioned inverted index using effective (post-baseline) fingerprints.
@@ -40,7 +47,9 @@ InvertedIndex build_index(const std::vector<ParsedSource>& sources,
 std::vector<std::pair<std::size_t, std::size_t>> candidate_pairs(
     const InvertedIndex& index,
     std::size_t min_shared = 1,
-    SimilarityMode sim_mode = SimilarityMode::Hybrid);
+    SimilarityMode sim_mode = SimilarityMode::Hybrid,
+    const IndexingOptions& indexing_opts = {},
+    std::vector<std::string>* warnings = nullptr);
 
 } // namespace echotrace::indexing
 

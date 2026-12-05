@@ -56,6 +56,9 @@ struct Match
     std::size_t matched_tokens_b = 0;
     double coverage_a = 0.0;
     double coverage_b = 0.0;
+    double containment_a = 0.0;
+    double containment_b = 0.0;
+    double max_containment = 0.0;
 
     std::size_t longest_region_tokens = 0;
     std::size_t region_count = 0;
@@ -109,6 +112,7 @@ struct AnalysisOptions
 
     std::size_t min_shared_for_candidate = 1;
     bool include_zero_overlap_in_indexed = false;
+    std::size_t max_file_bytes = 16ULL * 1024ULL * 1024ULL; // 16 MiB default guard (0 = unlimited)
 
     normalization::NormalizationOptions normalization{};
     LanguageDetectionOptions detection{};

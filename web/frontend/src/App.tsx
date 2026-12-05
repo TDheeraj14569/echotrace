@@ -57,14 +57,29 @@ export function App() {
   }, [theme]);
 
   useEffect(() => {
+    let active = true;
+    const refreshHealth = (signal?: AbortSignal) => {
+      getHealth(signal)
+        .then((res) => {
+          if (active) setHealth(res);
+        })
+        .catch(() => {
+          if (active) setHealth(null);
+        });
+    };
+
     const controller = new AbortController();
-    getHealth(controller.signal)
-      .then(setHealth)
-      .catch(() => {
-        setHealth(null);
-      });
-    return () => controller.abort();
-  }, []);
+    refreshHealth(controller.signal);
+    const intervalId = window.setInterval(() => {
+      refreshHealth();
+    }, 30_000);
+
+    return () => {
+      active = false;
+      controller.abort();
+      window.clearInterval(intervalId);
+    };
+  }, [route]);
 
   const handleOpenJob = (jobId: string) => {
     setActiveJobId(jobId);
@@ -88,6 +103,7 @@ export function App() {
           {route === 'results' && activeJobId && (
             <ResultsPage
               jobId={activeJobId}
+              theme={theme}
               onOpenHistory={() => setRoute('history')}
               onDeleted={() => {
                 setActiveJobId(null);

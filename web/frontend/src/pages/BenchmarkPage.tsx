@@ -6,7 +6,7 @@ import type {
   BenchmarkRunRecord,
   SimilarityMode,
 } from '../types/api';
-import { formatBytes, formatDateTime, formatPct } from '../utils/format';
+import { formatBytes, formatDateTime, formatPct, metricAccuracyClass } from '../utils/format';
 
 export function BenchmarkPage() {
   const [config, setConfig] = useState<BenchmarkConfigInput>({
@@ -165,7 +165,7 @@ export function BenchmarkPage() {
             <div className="grid-cards">
               <div className="stat-card">
                 <div className="stat-label">Precision</div>
-                <div className="stat-value pct-low">
+                <div className={`stat-value ${metricAccuracyClass(active.report.quality.precision * 100)}`}>
                   {formatPct(active.report.quality.precision * 100)}
                 </div>
                 <div className="stat-note">
@@ -174,7 +174,7 @@ export function BenchmarkPage() {
               </div>
               <div className="stat-card">
                 <div className="stat-label">Recall</div>
-                <div className="stat-value pct-low">
+                <div className={`stat-value ${metricAccuracyClass(active.report.quality.recall * 100)}`}>
                   {formatPct(active.report.quality.recall * 100)}
                 </div>
                 <div className="stat-note">
@@ -183,7 +183,7 @@ export function BenchmarkPage() {
               </div>
               <div className="stat-card">
                 <div className="stat-label">F1 Score</div>
-                <div className="stat-value pct-low">
+                <div className={`stat-value ${metricAccuracyClass(active.report.quality.f1 * 100)}`}>
                   {formatPct(active.report.quality.f1 * 100)}
                 </div>
                 <div className="stat-note">
@@ -248,9 +248,15 @@ export function BenchmarkPage() {
                       <tr key={l.language}>
                         <td>{l.language}</td>
                         <td className="num">{l.file_count}</td>
-                        <td className="num">{formatPct(l.precision * 100, 1)}</td>
-                        <td className="num">{formatPct(l.recall * 100, 1)}</td>
-                        <td className="num">{formatPct(l.f1 * 100, 1)}</td>
+                        <td className={`num ${metricAccuracyClass(l.precision * 100)}`}>
+                          {formatPct(l.precision * 100, 1)}
+                        </td>
+                        <td className={`num ${metricAccuracyClass(l.recall * 100)}`}>
+                          {formatPct(l.recall * 100, 1)}
+                        </td>
+                        <td className={`num ${metricAccuracyClass(l.f1 * 100)}`}>
+                          {formatPct(l.f1 * 100, 1)}
+                        </td>
                       </tr>
                     ))}
                   </tbody>

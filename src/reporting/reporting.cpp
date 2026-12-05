@@ -185,6 +185,7 @@ std::string render_csv(const AnalysisResult& result, const ReportMeta& /*meta*/)
     std::ostringstream os;
     os << "rank,file_a,file_b,language,similarity,token_similarity,ast_similarity,"
        << "hybrid_similarity,weighted_similarity,coverage_a,coverage_b,"
+       << "containment_a,containment_b,max_containment,"
        << "shared_token_fingerprints,shared_ast_fingerprints,"
        << "matched_tokens_a,matched_tokens_b,longest_region_tokens,"
        << "region_count,matched_function_count,clone_type,evidence_status\n";
@@ -202,6 +203,9 @@ std::string render_csv(const AnalysisResult& result, const ReportMeta& /*meta*/)
            << fmt_double(m.weighted_similarity) << ','
            << fmt_double(m.coverage_a) << ','
            << fmt_double(m.coverage_b) << ','
+           << fmt_double(m.containment_a) << ','
+           << fmt_double(m.containment_b) << ','
+           << fmt_double(m.max_containment) << ','
            << m.shared_token_fingerprints << ','
            << m.shared_ast_fingerprints << ','
            << m.matched_tokens_a << ','
@@ -286,9 +290,9 @@ std::string render_json(const AnalysisResult& result,
             {"parse_status", parse_status_name(s.parse_status)},
             {"evidence_status", evidence_status_name(s.evidence_status)},
             {"tokens", s.tokens.size()},
-            {"ast_symbols", s.ast_tokens.size()},
-            {"token_fingerprints", s.effective_token_fp.set.size()},
-            {"ast_fingerprints", s.effective_ast_fp.set.size()},
+            {"ast_symbols", s.ast_symbols.size()},
+            {"token_fingerprints", s.effective_token_fp().set.size()},
+            {"ast_fingerprints", s.effective_ast_fp().set.size()},
             {"baseline_suppressed_token", s.baseline_suppressed_token},
             {"baseline_suppressed_ast", s.baseline_suppressed_ast},
             {"functions_extracted", s.functions.size()},
@@ -355,6 +359,9 @@ std::string render_json(const AnalysisResult& result,
             {"matched_tokens_b", m.matched_tokens_b},
             {"coverage_a", round2(m.coverage_a)},
             {"coverage_b", round2(m.coverage_b)},
+            {"containment_a", round2(m.containment_a)},
+            {"containment_b", round2(m.containment_b)},
+            {"max_containment", round2(m.max_containment)},
             {"longest_region_tokens", m.longest_region_tokens},
             {"region_count", m.region_count},
             {"matched_function_count", m.matched_function_count},
@@ -389,7 +396,8 @@ std::string render_json(const AnalysisResult& result,
                     {"b_text", r.b_text},
                     {"matched_tokens", r.matched_tokens},
                     {"exact_lexical_match", r.exact_lexical_match},
-                    {"anchor_count", r.anchor_count}
+                    {"anchor_count", r.anchor_count},
+                    {"evidence_channel", r.evidence_channel}
                 });
             }
             mj["fragments"] = std::move(frags_arr);

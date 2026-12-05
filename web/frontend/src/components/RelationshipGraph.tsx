@@ -12,12 +12,14 @@ interface RelationshipGraphProps {
   graph: CloneGraph;
   matches: MatchPair[];
   onSelectMatch: (match: MatchPair) => void;
+  theme?: 'dark' | 'light';
 }
 
 export function RelationshipGraph({
   graph,
   matches,
   onSelectMatch,
+  theme = 'dark',
 }: RelationshipGraphProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const cyRef = useRef<cytoscape.Core | null>(null);
@@ -45,7 +47,7 @@ export function RelationshipGraph({
           const cid = Number(selectedCluster);
           const sNode = graph.nodes.find((n) => n.id === e.source);
           const tNode = graph.nodes.find((n) => n.id === e.target);
-          if (sNode?.cluster_id !== cid && tNode?.cluster_id !== cid) return false;
+          if (sNode?.cluster_id !== cid || tNode?.cluster_id !== cid) return false;
         }
         return true;
       }),
@@ -114,6 +116,7 @@ export function RelationshipGraph({
       })),
     ];
 
+    const isLight = theme === 'light';
     let instance: cytoscape.Core | null = null;
     try {
       instance = cytoscape({
@@ -126,33 +129,37 @@ export function RelationshipGraph({
             style: {
               label: 'data(label)',
               'background-color': 'data(clusterColor)',
-              color: '#ededed',
+              color: isLight ? '#0f172a' : '#ededed',
+              'text-outline-color': isLight ? '#f8fafc' : '#0a0a0a',
+              'text-outline-width': 2,
               'font-size': '11px',
               'text-valign': 'bottom',
               'text-margin-y': 5,
               width: 24,
               height: 24,
               'border-width': 2,
-              'border-color': '#111111',
+              'border-color': isLight ? '#ffffff' : '#111111',
             },
           },
           {
             selector: 'edge',
             style: {
               width: 'data(width)',
-              'line-color': '#52525b',
+              'line-color': isLight ? '#94a3b8' : '#52525b',
               'curve-style': 'bezier',
               label: 'data(label)',
               'font-size': '9px',
-              color: '#a1a1aa',
+              color: isLight ? '#334155' : '#a1a1aa',
+              'text-outline-color': isLight ? '#f8fafc' : '#0a0a0a',
+              'text-outline-width': 1.5,
             },
           },
           {
             selector: ':selected',
             style: {
-              'border-color': '#ffffff',
+              'border-color': isLight ? '#2563eb' : '#ffffff',
               'border-width': 3,
-              'line-color': '#58a6ff',
+              'line-color': isLight ? '#2563eb' : '#58a6ff',
             },
           },
         ],
@@ -185,7 +192,7 @@ export function RelationshipGraph({
       }
       cyRef.current = null;
     };
-  }, [filteredNodes, filteredEdges]);
+  }, [filteredNodes, filteredEdges, theme]);
 
   const selectedNode: GraphNode | null = useMemo(
     () => graph.nodes.find((n) => n.id === selectedNodeId) || null,
@@ -355,7 +362,7 @@ export function RelationshipGraph({
 
       <div className="panel">
         <h3 style={{ margin: '0 0 10px', fontSize: '0.96rem' }}>
-          Graph Nodes &amp; Centrality Metrics ({filteredNodes.length} shown)
+          Graph Nodes &amp; Centrality Metrics ({filteredNodes.length} shown · Edges shown: {filteredEdges.length})
         </h3>
         <div className="table-wrap">
           <table className="data-table">

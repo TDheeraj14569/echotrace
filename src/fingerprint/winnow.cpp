@@ -9,6 +9,67 @@
 namespace echotrace::fingerprint
 {
 
+namespace
+{
+
+void populate_compact_index(FingerprintResult& out,
+                            const std::vector<std::uint64_t>& hashes,
+                            std::size_t window,
+                            bool retain_vectors)
+{
+    out.effective_window = std::min(window, std::max<std::size_t>(1, hashes.size()));
+    auto picks = winnow_picks(hashes, out.effective_window);
+
+    out.sorted_picks.reserve(picks.size());
+    out.set.data.reserve(picks.size());
+    for (const auto& p : picks)
+    {
+        out.sorted_picks.push_back(AnchorPos{p.hash, static_cast<std::uint32_t>(p.pos)});
+        out.set.data.push_back(p.hash);
+    }
+
+    std::sort(out.sorted_picks.begin(), out.sorted_picks.end(),
+              [](const AnchorPos& a, const AnchorPos& b)
+              {
+                  if (a.hash != b.hash) return a.hash < b.hash;
+                  return a.pos < b.pos;
+              });
+
+    std::sort(out.set.data.begin(), out.set.data.end());
+    out.set.data.erase(std::unique(out.set.data.begin(), out.set.data.end()), out.set.data.end());
+
+    if (retain_vectors)
+    {
+        out.hashes = hashes;
+        out.picks = std::move(picks);
+    }
+}
+
+} // namespace
+
+std::pair<const AnchorPos*, const AnchorPos*> FingerprintResult::anchor_range(
+    std::uint64_t hash) const noexcept
+{
+    if (sorted_picks.empty())
+    {
+        return {nullptr, nullptr};
+    }
+    const auto* begin_ptr = sorted_picks.data();
+    const auto* end_ptr = begin_ptr + sorted_picks.size();
+    const auto* lo = std::lower_bound(begin_ptr, end_ptr, hash,
+                                      [](const AnchorPos& a, std::uint64_t h) { return a.hash < h; });
+    if (lo == end_ptr || lo->hash != hash)
+    {
+        return {nullptr, nullptr};
+    }
+    const auto* hi = lo + 1;
+    while (hi < end_ptr && hi->hash == hash)
+    {
+        ++hi;
+    }
+    return {lo, hi};
+}
+
 std::vector<FingerprintPick> winnow_picks(const std::vector<std::uint64_t>& hashes,
                                           std::size_t window)
 {
@@ -90,10 +151,6 @@ FingerprintResult build_fingerprints(const std::vector<std::string>& tokens,
         return out;
     }
 
-    // Documented short-program strategy: if a non-empty file has fewer tokens
-    // than k, fall back to an effective k equal to the token count paired with
-    // a dedicated domain tag so short snippets remain comparably fingerprinted
-    // without falsely colliding with length-k windows inside longer files.
     out.used_short_fallback = (tokens.size() < k);
     out.effective_k = out.used_short_fallback ? tokens.size() : k;
 
@@ -101,17 +158,74 @@ FingerprintResult build_fingerprints(const std::vector<std::string>& tokens,
         ? (stream_tag ^ 0xA5A5A5A500000000ULL ^ static_cast<std::uint64_t>(out.effective_k))
         : stream_tag;
 
-    out.hashes = hash::rolling_token_hashes(tokens, out.effective_k, effective_domain);
-    out.effective_window = std::min(window, std::max<std::size_t>(1, out.hashes.size()));
-    out.picks = winnow_picks(out.hashes, out.effective_window);
+    const auto hashes = hash::rolling_token_hashes(tokens, out.effective_k, effective_domain);
+    populate_compact_index(out, hashes, window, true);
+    return out;
+}
 
-    out.set.reserve(out.picks.size());
-    out.index.reserve(out.picks.size());
-    for (const auto& p : out.picks)
+FingerprintResult build_fingerprints_compact(const std::vector<Token>& tokens,
+                                             const SymbolPool& pool,
+                                             std::size_t k,
+                                             std::size_t window,
+                                             std::uint64_t stream_tag)
+{
+    if (k == 0)
     {
-        out.set.insert(p.hash);
-        out.index[p.hash].push_back(p.pos);
+        throw std::invalid_argument("hash window size k must be positive");
     }
+    if (window == 0)
+    {
+        throw std::invalid_argument("winnowing window must be positive");
+    }
+
+    FingerprintResult out;
+    if (tokens.empty())
+    {
+        return out;
+    }
+
+    out.used_short_fallback = (tokens.size() < k);
+    out.effective_k = out.used_short_fallback ? tokens.size() : k;
+
+    const std::uint64_t effective_domain = out.used_short_fallback
+        ? (stream_tag ^ 0xA5A5A5A500000000ULL ^ static_cast<std::uint64_t>(out.effective_k))
+        : stream_tag;
+
+    const auto hashes = hash::rolling_token_hashes(tokens, pool, out.effective_k, effective_domain);
+    populate_compact_index(out, hashes, window, false);
+    return out;
+}
+
+FingerprintResult build_fingerprints_compact(const std::vector<AstSymbol>& ast_symbols,
+                                             const SymbolPool& pool,
+                                             std::size_t k,
+                                             std::size_t window,
+                                             std::uint64_t stream_tag)
+{
+    if (k == 0)
+    {
+        throw std::invalid_argument("hash window size k must be positive");
+    }
+    if (window == 0)
+    {
+        throw std::invalid_argument("winnowing window must be positive");
+    }
+
+    FingerprintResult out;
+    if (ast_symbols.empty())
+    {
+        return out;
+    }
+
+    out.used_short_fallback = (ast_symbols.size() < k);
+    out.effective_k = out.used_short_fallback ? ast_symbols.size() : k;
+
+    const std::uint64_t effective_domain = out.used_short_fallback
+        ? (stream_tag ^ 0xA5A5A5A500000000ULL ^ static_cast<std::uint64_t>(out.effective_k))
+        : stream_tag;
+
+    const auto hashes = hash::rolling_ast_hashes(ast_symbols, pool, out.effective_k, effective_domain);
+    populate_compact_index(out, hashes, window, false);
     return out;
 }
 

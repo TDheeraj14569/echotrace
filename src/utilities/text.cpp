@@ -73,12 +73,28 @@ std::string html_escape(std::string_view s)
 
 std::string csv_escape(std::string_view s)
 {
-    const bool needs_quote = s.find_first_of(",\"\n\r") != std::string_view::npos;
+    // Defuse spreadsheet formula injection (=, +, -, @, TAB, CR) when CSV is opened in Excel/Calc.
+    bool formula_risk = false;
+    if (!s.empty())
+    {
+        const char first = s.front();
+        if (first == '=' || first == '+' || first == '-' ||
+            first == '@' || first == '\t' || first == '\r')
+        {
+            formula_risk = true;
+        }
+    }
+
+    const bool needs_quote = formula_risk || s.find_first_of(",\"\n\r") != std::string_view::npos;
     std::string out;
-    out.reserve(s.size() + 2);
+    out.reserve(s.size() + 4);
     if (needs_quote)
     {
         out.push_back('"');
+        if (formula_risk)
+        {
+            out.push_back('\'');
+        }
         for (char c : s)
         {
             if (c == '"')

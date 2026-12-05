@@ -2,6 +2,7 @@
 
 #include <bit>
 #include <stdexcept>
+#include <utility>
 
 namespace echotrace::hash
 {
@@ -20,7 +21,6 @@ std::uint64_t mul_mod61(std::uint64_t a, std::uint64_t b) noexcept
     if (res >= kMod61) res -= kMod61;
     return res;
 #else
-    // Portable 31/30-bit split for targets without __uint128_t.
     const std::uint64_t a_hi = a >> 31;
     const std::uint64_t a_lo = a & ((std::uint64_t{1} << 31) - 1);
     const std::uint64_t b_hi = b >> 31;
@@ -75,6 +75,66 @@ std::uint64_t secondary_symbol(std::uint64_t primary_sym) noexcept
     return splitmix64(primary_sym ^ 0x517cc1b727220a95ULL) | 1ULL;
 }
 
+template <typename Item>
+std::vector<std::uint64_t> rolling_pool_hashes_impl(const std::vector<Item>& items,
+                                                    const SymbolPool& pool,
+                                                    std::size_t k,
+                                                    std::uint64_t domain_tag)
+{
+    if (k == 0)
+    {
+        throw std::invalid_argument("hash window size k must be positive");
+    }
+    if (items.size() < k)
+    {
+        return {};
+    }
+
+    // Cache symbol hashes once per unique vocabulary entry in SymbolPool.
+    const std::size_t vocab = pool.size();
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> cached_syms(vocab);
+    for (std::size_t id = 0; id < vocab; ++id)
+    {
+        const std::uint64_t s1 = symbol(pool.get(static_cast<std::uint32_t>(id)));
+        cached_syms[id] = {s1, secondary_symbol(s1)};
+    }
+
+    std::vector<std::uint64_t> hashes;
+    hashes.reserve(items.size() - k + 1);
+
+    std::uint64_t h1 = 0;
+    std::uint64_t h2 = 0;
+    for (std::size_t i = 0; i < k; ++i)
+    {
+        const auto [s1, s2] = cached_syms[items[i].sym_id];
+        h1 = mul_mod61(h1, kBase61) + s1;
+        if (h1 >= kMod61) h1 -= kMod61;
+        h2 = h2 * kBase64 + s2;
+    }
+    hashes.push_back(combine_dual_hash(h1, h2, domain_tag));
+
+    const std::uint64_t lead_pow61 = pow_mod61(kBase61, k - 1);
+    const std::uint64_t lead_pow64 = pow_mod64(kBase64, k - 1);
+
+    for (std::size_t i = k; i < items.size(); ++i)
+    {
+        const auto [out1, out2] = cached_syms[items[i - k].sym_id];
+        const auto [in1, in2] = cached_syms[items[i].sym_id];
+
+        const std::uint64_t lead1 = mul_mod61(out1, lead_pow61);
+        h1 = (h1 >= lead1) ? (h1 - lead1) : (h1 + kMod61 - lead1);
+        h1 = mul_mod61(h1, kBase61) + in1;
+        if (h1 >= kMod61) h1 -= kMod61;
+
+        const std::uint64_t lead2 = out2 * lead_pow64;
+        h2 = (h2 - lead2) * kBase64 + in2;
+
+        hashes.push_back(combine_dual_hash(h1, h2, domain_tag));
+    }
+
+    return hashes;
+}
+
 } // namespace
 
 std::uint64_t splitmix64(std::uint64_t x) noexcept
@@ -87,7 +147,6 @@ std::uint64_t splitmix64(std::uint64_t x) noexcept
 
 std::uint64_t symbol(std::string_view token) noexcept
 {
-    // 64-bit FNV-1a followed by SplitMix64 avalanche, folded into [1, kMod61).
     std::uint64_t h = 14695981039346656037ULL;
     for (char ch : token)
     {
@@ -172,6 +231,22 @@ std::vector<std::uint64_t> rolling_token_hashes(const std::vector<std::string>& 
         hashes.push_back(combine_dual_hash(s.h61, s.h64, domain_tag));
     }
     return hashes;
+}
+
+std::vector<std::uint64_t> rolling_token_hashes(const std::vector<Token>& tokens,
+                                                const SymbolPool& pool,
+                                                std::size_t k,
+                                                std::uint64_t domain_tag)
+{
+    return rolling_pool_hashes_impl(tokens, pool, k, domain_tag);
+}
+
+std::vector<std::uint64_t> rolling_ast_hashes(const std::vector<AstSymbol>& ast_symbols,
+                                              const SymbolPool& pool,
+                                              std::size_t k,
+                                              std::uint64_t domain_tag)
+{
+    return rolling_pool_hashes_impl(ast_symbols, pool, k, domain_tag);
 }
 
 } // namespace echotrace::hash
