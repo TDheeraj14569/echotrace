@@ -18,6 +18,7 @@ struct CloneClassificationInput
     double weighted_similarity = 0.0;
     double coverage_a = 0.0;
     double coverage_b = 0.0;
+    double max_containment = 0.0;
     double raw_lexical_match_ratio = 0.0;
     std::size_t region_count = 0;
     std::size_t longest_region_tokens = 0;

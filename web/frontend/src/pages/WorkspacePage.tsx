@@ -11,7 +11,7 @@ interface WorkspacePageProps {
 const DEFAULT_CONFIG: AnalysisConfig = {
   k: 5,
   window: 4,
-  threshold: 0,
+  threshold: 25,
   topN: 0,
   threads: 0,
   mode: 'indexed',

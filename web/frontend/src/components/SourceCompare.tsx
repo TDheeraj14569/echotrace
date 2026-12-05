@@ -263,8 +263,78 @@ export function SourceCompare({
         </div>
       )}
 
-      {error && <div className="alert alert-error">{error}</div>}
+      {error && regions.length === 0 && <div className="alert alert-error">{error}</div>}
+      {error && regions.length > 0 && (
+        <div className="alert alert-warn" role="status">
+          <strong>Full source files unavailable on server:</strong> {error}. Showing{' '}
+          {regions.length} preserved matched snippet(s) captured in this report below (re-upload files or select an active job in History for full source context).
+        </div>
+      )}
       {loading && <div className="panel">Loading source files for comparison...</div>}
+
+      {!loading && error && regions.length > 0 && (
+        <div className="compare-grid">
+          <div className="code-pane">
+            <div className="code-pane-head">
+              <strong className="mono">{match.file_a}</strong>
+              <span className="badge">{match.language} · matched snippets</span>
+            </div>
+            <div className="code-scroll" ref={lhsPaneRef} data-testid="compare-pane-left">
+              {regions.map((reg, idx) =>
+                (reg.a_text || '(empty snippet)').split(/\r?\n/).map((txt, lineOffset) => {
+                  const isActive = idx === activeRegion;
+                  return (
+                    <div
+                      key={`fallback-a-${idx}-${lineOffset}`}
+                      className={`code-line has-hl ${isActive ? 'has-active-hl' : ''}`}
+                    >
+                      <span className="code-ln">{reg.a_start_line + lineOffset}</span>
+                      <span className="code-text">
+                        <mark
+                          className={`code-hl ${isActive ? 'active' : ''}`}
+                          data-active-region={isActive && lineOffset === 0 ? 'true' : undefined}
+                        >
+                          {txt}
+                        </mark>
+                      </span>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
+
+          <div className="code-pane">
+            <div className="code-pane-head">
+              <strong className="mono">{match.file_b}</strong>
+              <span className="badge">{match.language} · matched snippets</span>
+            </div>
+            <div className="code-scroll" ref={rhsPaneRef} data-testid="compare-pane-right">
+              {regions.map((reg, idx) =>
+                (reg.b_text || '(empty snippet)').split(/\r?\n/).map((txt, lineOffset) => {
+                  const isActive = idx === activeRegion;
+                  return (
+                    <div
+                      key={`fallback-b-${idx}-${lineOffset}`}
+                      className={`code-line has-hl ${isActive ? 'has-active-hl' : ''}`}
+                    >
+                      <span className="code-ln">{reg.b_start_line + lineOffset}</span>
+                      <span className="code-text">
+                        <mark
+                          className={`code-hl ${isActive ? 'active' : ''}`}
+                          data-active-region={isActive && lineOffset === 0 ? 'true' : undefined}
+                        >
+                          {txt}
+                        </mark>
+                      </span>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       {!loading && lhsContent && rhsContent && (
         <div className="compare-grid">

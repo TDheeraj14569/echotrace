@@ -479,7 +479,7 @@ AnalysisResult analyze(std::vector<ParsedSource> sources,
         : kept.size();
 
     FunctionMatchOptions fn_opts;
-    fn_opts.min_similarity = options.threshold;
+    fn_opts.min_similarity = std::max(30.0, options.threshold);
     fn_opts.weight_token = options.weight_token;
     fn_opts.weight_ast = options.weight_ast;
     fn_opts.similarity_mode = options.similarity_mode;
@@ -525,6 +525,7 @@ AnalysisResult analyze(std::vector<ParsedSource> sources,
             ci.weighted_similarity = m.weighted_similarity;
             ci.coverage_a = m.coverage_a;
             ci.coverage_b = m.coverage_b;
+            ci.max_containment = m.max_containment;
             ci.raw_lexical_match_ratio = rec.raw_lexical_match_ratio;
             ci.region_count = m.region_count;
             ci.longest_region_tokens = m.longest_region_tokens;

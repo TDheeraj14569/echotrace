@@ -57,8 +57,10 @@ CloneClassificationResult classify_clone(const CloneClassificationInput& in,
                         (in.region_count >= 1 || in.ast_similarity >= 85.0));
 
     const bool type3 = !type1 && !type2 && has_meaningful_support &&
-                       ((primary >= 20.0 || in.weighted_similarity >= 20.0 ||
-                         in.matched_function_count >= 1 || max_cov >= 25.0) &&
+                       ((primary >= 25.0 || in.weighted_similarity >= 25.0 ||
+                         in.matched_function_count >= 1 ||
+                         (in.max_containment >= 60.0 && in.longest_region_tokens >= 18) ||
+                         (max_cov >= 55.0 && primary >= 20.0)) &&
                         (in.region_count >= 1 || in.matched_function_count >= 1 || in.ast_similarity >= 25.0));
 
     std::ostringstream os;

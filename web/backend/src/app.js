@@ -146,12 +146,22 @@ function createApp(overrides = {}) {
   });
 
   if (config.staticDir && fs.existsSync(path.join(config.staticDir, 'index.html'))) {
-    app.use(express.static(config.staticDir, { index: 'index.html' }));
+    app.use(
+      express.static(config.staticDir, {
+        index: 'index.html',
+        setHeaders: (res, filePath) => {
+          if (path.basename(filePath) === 'index.html') {
+            res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+          }
+        },
+      })
+    );
     app.get('*', (req, res, next) => {
       if (path.extname(req.path)) {
         next(new HttpError(404, 'Requested resource not found', 'NOT_FOUND'));
         return;
       }
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
       res.sendFile(path.join(config.staticDir, 'index.html'));
     });
   }

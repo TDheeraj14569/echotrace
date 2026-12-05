@@ -1027,4 +1027,31 @@ describe('EchoTrace Frontend Components', () => {
     expect(await screen.findByText(/9 AST symbols/i)).toBeInTheDocument();
     expect(screen.getByText(/max 9 AST sym/i)).toBeInTheDocument();
   });
+
+  it('SourceCompare renders preserved matched snippets when server returns 404 for deleted or expired job files', async () => {
+    const fetchMock = vi.fn(async () => {
+      return new Response(
+        JSON.stringify({ error: "Analysis job 'deleted-job-id' not found", code: 'NOT_FOUND' }),
+        { status: 404 }
+      );
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const fx = buildFixture();
+    render(
+      <SourceCompare
+        jobId="deleted-job-id"
+        match={fx.match}
+        files={fx.files}
+        functionMatches={[]}
+        onBack={() => {}}
+      />
+    );
+
+    expect(
+      await screen.findByText(/Full source files unavailable on server/i)
+    ).toBeInTheDocument();
+    expect(screen.getByTestId('compare-pane-left')).toHaveTextContent('add_vals');
+    expect(screen.getByTestId('compare-pane-right')).toHaveTextContent('sum_pair');
+  });
 });

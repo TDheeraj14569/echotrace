@@ -542,4 +542,73 @@ TEST(HybridZeroWeightAstReconstructionGraphBeforeTopNAndContainment)
         ASSERT_EQ(res.summary.matches_above_threshold, static_cast<std::size_t>(6));
         ASSERT_EQ(res.graph.edges.size(), static_cast<std::size_t>(6));
     }
+
+    // 9. Incidental <20% similarity between unrelated algorithms must NOT be mislabeled Type 3 even at threshold=0
+    {
+        const std::string bubble = R"cpp(
+            #include <vector>
+            void sortArray(std::vector<int>& data) {
+                int length = data.size();
+                for (int x = 0; x < length - 1; x++) {
+                    for (int y = 0; y < length - x - 1; y++) {
+                        if (data[y] > data[y + 1]) {
+                            int temp = data[y];
+                            data[y] = data[y + 1];
+                            data[y + 1] = temp;
+                        }
+                    }
+                }
+            }
+        )cpp";
+        const std::string bsearch = R"cpp(
+            #include <vector>
+            int binarySearch(const std::vector<int>& arr, int target) {
+                int left = 0, right = arr.size() - 1;
+                while (left <= right) {
+                    int mid = left + (right - left) / 2;
+                    if (arr[mid] == target) return mid;
+                    if (arr[mid] < target) left = mid + 1;
+                    else right = mid - 1;
+                }
+                return -1;
+            }
+        )cpp";
+        const std::string palin = R"cpp(
+            #include <string>
+            bool isPalindrome(const std::string& str) {
+                int l = 0, r = str.length() - 1;
+                while (l < r) {
+                    if (str[l] != str[r]) return false;
+                    l++; r--;
+                }
+                return true;
+            }
+        )cpp";
+
+        const std::string tiny_sum = R"cpp(
+            #include <vector>
+            int arraySum(const std::vector<int>& v) {
+                int s = 0;
+                for (size_t i = 0; i < v.size(); ++i) s += v[i];
+                return s;
+            }
+        )cpp";
+
+        std::vector<ParsedSource> srcs;
+        srcs.push_back(parse_source(bubble, Language::Cpp, "bubble.cpp"));
+        srcs.push_back(parse_source(bsearch, Language::Cpp, "bsearch.cpp"));
+        srcs.push_back(parse_source(palin, Language::Cpp, "palin.cpp"));
+        srcs.push_back(parse_source(tiny_sum, Language::Cpp, "sum.cpp"));
+
+        AnalysisOptions opts;
+        opts.mode = ComparisonMode::Exhaustive;
+        opts.threshold = 0.0;
+        auto res = analyze(std::move(srcs), opts);
+        for (const auto& m : res.matches)
+        {
+            ASSERT_LT(m.similarity, 25.0);
+            ASSERT_EQ(static_cast<int>(m.clone_type), static_cast<int>(CloneType::None));
+        }
+        ASSERT_EQ(res.function_matches.size(), static_cast<std::size_t>(0));
+    }
 }

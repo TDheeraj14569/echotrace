@@ -499,6 +499,7 @@ export function ResultsPage({ jobId, theme = 'dark', onOpenHistory, onDeleted }:
               <option value="Type 1">Type 1 (Exact)</option>
               <option value="Type 2">Type 2 (Renamed)</option>
               <option value="Type 3">Type 3 (Modified)</option>
+              <option value="None">None (Below Clone Criteria)</option>
             </select>
             <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.82rem' }}>
               <span>Min %:</span>
@@ -557,7 +558,11 @@ export function ResultsPage({ jobId, theme = 'dark', onOpenHistory, onDeleted }:
                         )}
                       </td>
                       <td>
-                        <span className={`badge ${similarityBadgeClass(m.similarity)}`}>
+                        <span
+                          className={`badge ${
+                            m.clone_type === 'None' ? '' : similarityBadgeClass(m.similarity)
+                          }`}
+                        >
                           {m.clone_type}
                         </span>
                       </td>
