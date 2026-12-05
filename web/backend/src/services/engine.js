@@ -259,10 +259,11 @@ function terminateChild(child, isClosedFn, graceMs = 1500) {
       }
     }
   }, graceMs);
-  killTimer.unref();
 
   if (typeof child.once === 'function') {
-    child.once('close', () => clearTimeout(killTimer));
+    const clearKillTimer = () => clearTimeout(killTimer);
+    child.once('close', clearKillTimer);
+    child.once('error', clearKillTimer);
   }
 }
 
@@ -341,7 +342,6 @@ function createEngineService(config, store, deps = {}) {
         timedOut = true;
         terminateChild(child, () => closed, 1500);
       }, timeoutMs);
-      timer.unref();
 
       child.stdout?.on('data', (chunk) => {
         if (stdoutLen < MAX_CAPTURE) {
@@ -462,7 +462,6 @@ function createEngineService(config, store, deps = {}) {
       entry.timedOut = true;
       terminateChild(child, () => closed, 1500);
     }, config.analysisTimeoutMs);
-    timer.unref();
 
     child.stderr?.on('data', (chunk) => {
       if (stderrLen < 64 * 1024) {
