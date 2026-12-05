@@ -12,6 +12,7 @@ interface RelationshipGraphProps {
   graph: CloneGraph;
   matches: MatchPair[];
   onSelectMatch: (match: MatchPair) => void;
+  onSelectEdgePair?: (lhsFileId: string, rhsFileId: string) => void;
   theme?: 'dark' | 'light';
 }
 
@@ -19,6 +20,7 @@ export function RelationshipGraph({
   graph,
   matches,
   onSelectMatch,
+  onSelectEdgePair,
   theme = 'dark',
 }: RelationshipGraphProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -207,7 +209,17 @@ export function RelationshipGraph({
   const openMatchForEdge = (edge: GraphEdge) => {
     const key = edge.source < edge.target ? `${edge.source}-${edge.target}` : `${edge.target}-${edge.source}`;
     const found = matchLookup.get(key);
-    if (found) onSelectMatch(found);
+    if (found) {
+      onSelectMatch(found);
+      return;
+    }
+    if (onSelectEdgePair) {
+      const sNode = graph.nodes.find((n) => n.id === edge.source);
+      const tNode = graph.nodes.find((n) => n.id === edge.target);
+      if (sNode?.fileId && tNode?.fileId) {
+        onSelectEdgePair(sNode.fileId, tNode.fileId);
+      }
+    }
   };
 
   return (

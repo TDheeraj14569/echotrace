@@ -272,56 +272,78 @@ function createEngineService(config, store, deps = {}) {
   const execFileFn = deps.execFile || execFile;
   const queue = [];
   const activeProcesses = new Map(); // jobId -> { child, cancelled, timedOut, waitExit, isClosed }
+  const activeAuxiliaryProcesses = new Set(); // benchmark + on-demand compare child processes
   let activeCount = 0;
+  let shuttingDown = false;
+  let versionCache = null; // { checkedAt, info }
 
   // Bounded semaphore gating interactive benchmark runs to prevent resource exhaustion.
   let activeBenchmarks = 0;
   const benchmarkWaiters = [];
 
   function acquireBenchmarkSlot() {
+    if (shuttingDown) {
+      return Promise.reject(new HttpError(503, 'Server is shutting down and not accepting benchmarks', 'SERVICE_SHUTTING_DOWN'));
+    }
     if (activeBenchmarks < 1) {
       activeBenchmarks += 1;
       return Promise.resolve();
     }
-    return new Promise((resolve) => benchmarkWaiters.push(resolve));
+    const maxQueuedBench = config.maxQueuedBenchmarks ?? 5;
+    if (benchmarkWaiters.length >= maxQueuedBench) {
+      return Promise.reject(new HttpError(503, 'Benchmark queue is full; please try again shortly', 'QUEUE_FULL'));
+    }
+    return new Promise((resolve, reject) => benchmarkWaiters.push({ resolve, reject }));
   }
 
   function releaseBenchmarkSlot() {
     activeBenchmarks = Math.max(0, activeBenchmarks - 1);
+    if (shuttingDown) return;
     const next = benchmarkWaiters.shift();
     if (next) {
       activeBenchmarks += 1;
-      next();
+      next.resolve();
     }
   }
 
-  async function verifyBinary() {
+  async function verifyBinary({ forceRefresh = false } = {}) {
+    const now = Date.now();
+    if (!forceRefresh && versionCache) {
+      const ttl = versionCache.info.available ? 15_000 : 2_000;
+      if (now - versionCache.checkedAt < ttl) {
+        return { ...versionCache.info };
+      }
+    }
+
     return new Promise((resolve) => {
       execFileFn(
         config.echotraceBin,
         ['--version'],
         { timeout: 5000, windowsHide: true, shell: false, maxBuffer: 256 * 1024 },
-        (err, stdout, stderr) => {
-          if (err) {
-            resolve({
-              available: false,
-              binary: path.basename(config.echotraceBin),
-              error: 'Analysis engine binary is unavailable',
-            });
-            return;
-          }
-          const parsed = parseVersionOutput(stdout);
-          resolve({
-            available: true,
-            binary: path.basename(config.echotraceBin),
-            ...parsed,
-          });
+        (err, stdout) => {
+          const info = err
+            ? {
+                available: false,
+                binary: path.basename(config.echotraceBin),
+                error: 'Analysis engine binary is unavailable',
+              }
+            : {
+                available: true,
+                binary: path.basename(config.echotraceBin),
+                ...parseVersionOutput(stdout),
+              };
+          versionCache = { checkedAt: Date.now(), info };
+          resolve({ ...info });
         }
       );
     });
   }
 
-  function spawnEngine(args, timeoutMs) {
+  function spawnEngine(args, timeoutMs, { trackAuxiliary = false } = {}) {
+    if (shuttingDown) {
+      return Promise.reject(new HttpError(503, 'Server is shutting down', 'SERVICE_SHUTTING_DOWN'));
+    }
+
     return new Promise((resolve, reject) => {
       const child = spawnFn(config.echotraceBin, args, {
         shell: false,
@@ -337,6 +359,23 @@ function createEngineService(config, store, deps = {}) {
       let timedOut = false;
       let closed = false;
       let settled = false;
+      let resolveExit = null;
+      const waitExit = new Promise((r) => {
+        resolveExit = r;
+      });
+      const auxEntry = trackAuxiliary
+        ? { child, isClosed: () => closed, waitExit }
+        : null;
+      if (auxEntry) {
+        activeAuxiliaryProcesses.add(auxEntry);
+      }
+
+      const cleanupAux = () => {
+        if (auxEntry) {
+          activeAuxiliaryProcesses.delete(auxEntry);
+        }
+        resolveExit();
+      };
 
       const timer = setTimeout(() => {
         timedOut = true;
@@ -361,18 +400,24 @@ function createEngineService(config, store, deps = {}) {
         if (settled) return;
         settled = true;
         closed = true;
+        cleanupAux();
         reject(new HttpError(500, `Failed to execute EchoTrace engine: ${err.message}`, 'ENGINE_EXEC_ERROR'));
       });
 
       child.on('close', (code, signal) => {
         closed = true;
         clearTimeout(timer);
+        cleanupAux();
         if (settled) return;
         settled = true;
         const stdout = Buffer.concat(stdoutChunks).toString('utf8');
         const stderr = Buffer.concat(stderrChunks).toString('utf8');
         if (timedOut) {
           reject(new HttpError(504, `Engine execution timed out after ${timeoutMs} ms`, 'ENGINE_TIMEOUT'));
+          return;
+        }
+        if (shuttingDown && signal) {
+          reject(new HttpError(503, 'Engine execution aborted due to server shutdown', 'SERVICE_SHUTTING_DOWN'));
           return;
         }
         if (code !== 0) {
@@ -602,6 +647,7 @@ function createEngineService(config, store, deps = {}) {
   }
 
   function drainQueue() {
+    if (shuttingDown) return;
     while (activeCount < config.maxConcurrentAnalyses && queue.length > 0) {
       const nextId = queue.shift();
       runJob(nextId);
@@ -609,11 +655,115 @@ function createEngineService(config, store, deps = {}) {
   }
 
   function enqueue(jobId) {
-    if (!queue.includes(jobId) && !activeProcesses.has(jobId)) {
-      store.markJobQueued(jobId);
-      queue.push(jobId);
-      drainQueue();
+    if (shuttingDown) {
+      throw new HttpError(503, 'Server is shutting down and cannot enqueue new jobs', 'SERVICE_SHUTTING_DOWN');
     }
+    if (queue.includes(jobId) || activeProcesses.has(jobId)) {
+      return;
+    }
+    const maxQueued = config.maxQueuedJobs ?? 100;
+    if (queue.length >= maxQueued) {
+      throw new HttpError(503, 'Analysis queue is full; please try again shortly', 'QUEUE_FULL');
+    }
+    store.markJobQueued(jobId);
+    queue.push(jobId);
+    drainQueue();
+  }
+
+  async function comparePair(lhsFile, rhsFile, cfg) {
+    if (shuttingDown) {
+      throw new HttpError(503, 'Server is shutting down', 'SERVICE_SHUTTING_DOWN');
+    }
+    const args = [
+      'compare',
+      lhsFile.disk_path,
+      rhsFile.disk_path,
+      '--format', 'json',
+      '--k', String(cfg.k ?? 5),
+      '--window', String(cfg.window ?? 4),
+      '--threshold', '0',
+      '--mode', 'exhaustive',
+      '--similarity', cfg.similarityMode || 'hybrid',
+      '--weights', `${cfg.weightToken ?? 0.5},${cfg.weightAst ?? 0.5}`,
+      '--header-language', cfg.headerLanguage || 'c',
+    ];
+    if (cfg.normalize === false) {
+      args.push('--no-normalize');
+    }
+
+    const timeoutMs = Math.min(config.analysisTimeoutMs || 60_000, 20_000);
+    const { stdout } = await spawnEngine(args, timeoutMs, { trackAuxiliary: true });
+    let report;
+    try {
+      report = JSON.parse(stdout);
+      validateSchema2Report(report);
+    } catch (err) {
+      throw new HttpError(500, `Failed to parse pair comparison output: ${err.message}`, 'ENGINE_OUTPUT_ERROR');
+    }
+
+    const rawMatch = (report.matches && report.matches[0]) || null;
+    const rawFns = Array.isArray(report.function_matches) ? report.function_matches : [];
+    const lhsBase = path.basename(lhsFile.disk_path);
+    const swapped = rawMatch ? path.basename(String(rawMatch.file_a || '')) !== lhsBase : false;
+
+    const match = rawMatch
+      ? (swapped
+          ? {
+              ...rawMatch,
+              file_a: lhsFile.display_path,
+              file_b: rhsFile.display_path,
+              lhsFileId: lhsFile.id,
+              rhsFileId: rhsFile.id,
+              coverage_a: rawMatch.coverage_b,
+              coverage_b: rawMatch.coverage_a,
+              containment_a: rawMatch.containment_b,
+              containment_b: rawMatch.containment_a,
+              matched_tokens_a: rawMatch.matched_tokens_b,
+              matched_tokens_b: rawMatch.matched_tokens_a,
+              fragments: (rawMatch.fragments || []).map((f) => ({
+                ...f,
+                a_start_line: f.b_start_line,
+                a_end_line: f.b_end_line,
+                b_start_line: f.a_start_line,
+                b_end_line: f.a_end_line,
+                a_text: f.b_text,
+                b_text: f.a_text,
+              })),
+            }
+          : {
+              ...rawMatch,
+              file_a: lhsFile.display_path,
+              file_b: rhsFile.display_path,
+              lhsFileId: lhsFile.id,
+              rhsFileId: rhsFile.id,
+            })
+      : null;
+
+    const functionMatches = rawFns.map((fm) =>
+      swapped
+        ? {
+            ...fm,
+            file_a: lhsFile.display_path,
+            file_b: rhsFile.display_path,
+            lhsFileId: lhsFile.id,
+            rhsFileId: rhsFile.id,
+            func_a: fm.func_b,
+            func_b: fm.func_a,
+            lhs_start_line: fm.rhs_start_line,
+            lhs_end_line: fm.rhs_end_line,
+            rhs_start_line: fm.lhs_start_line,
+            rhs_end_line: fm.lhs_end_line,
+          }
+        : {
+            ...fm,
+            file_a: lhsFile.display_path,
+            file_b: rhsFile.display_path,
+            lhsFileId: lhsFile.id,
+            rhsFileId: rhsFile.id,
+          }
+    );
+
+    return { match, functionMatches };
   }
 
   async function cancelJob(jobId) {
@@ -680,6 +830,9 @@ function createEngineService(config, store, deps = {}) {
   }
 
   async function runBenchmark(benchCfg) {
+    if (shuttingDown) {
+      throw new HttpError(503, 'Server is shutting down and not accepting benchmarks', 'SERVICE_SHUTTING_DOWN');
+    }
     await acquireBenchmarkSlot();
     try {
       const args = [
@@ -692,7 +845,7 @@ function createEngineService(config, store, deps = {}) {
         '--threads', String(benchCfg.threads),
         '--format', 'json',
       ];
-      const { stdout } = await spawnEngine(args, config.benchmarkTimeoutMs);
+      const { stdout } = await spawnEngine(args, config.benchmarkTimeoutMs, { trackAuxiliary: true });
       let parsed;
       try {
         parsed = JSON.parse(stdout);
@@ -709,13 +862,24 @@ function createEngineService(config, store, deps = {}) {
   }
 
   async function shutdown() {
+    shuttingDown = true;
     queue.length = 0;
+
+    while (benchmarkWaiters.length > 0) {
+      const waiter = benchmarkWaiters.shift();
+      waiter.reject(new HttpError(503, 'Server is shutting down', 'SERVICE_SHUTTING_DOWN'));
+    }
+
     const waits = [];
     for (const [jobId, active] of activeProcesses.entries()) {
       active.cancelled = true;
       store.requestCancel(jobId);
       terminateChild(active.child, active.isClosed, 1500);
       waits.push(active.waitExit);
+    }
+    for (const aux of Array.from(activeAuxiliaryProcesses)) {
+      terminateChild(aux.child, aux.isClosed, 1500);
+      waits.push(aux.waitExit);
     }
     await Promise.allSettled(waits);
   }
@@ -725,6 +889,7 @@ function createEngineService(config, store, deps = {}) {
     enqueue,
     cancelJob,
     exportReport,
+    comparePair,
     runBenchmark,
     shutdown,
     stats: () => ({

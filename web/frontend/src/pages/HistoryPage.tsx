@@ -1,6 +1,11 @@
-import { ExternalLink, RefreshCw, Trash2 } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
-import { deleteResult, downloadExportReport, getResultsList } from '../api/client';
+import { ExternalLink, Play, RefreshCw, Trash2 } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  deleteResult,
+  downloadExportReport,
+  getResultsList,
+  startAnalysis,
+} from '../api/client';
 import type { HistoryJobItem } from '../types/api';
 import {
   formatDateTime,
@@ -21,9 +26,24 @@ export function HistoryPage({ onOpenJob }: HistoryPageProps) {
   const [statusFilter, setStatusFilter] = useState('all');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const activeAbortRef = useRef<AbortController | null>(null);
+  const reqSeqRef = useRef(0);
 
   const load = useCallback(
-    async (signal?: AbortSignal) => {
+    async (externalSignal?: AbortSignal) => {
+      const seq = ++reqSeqRef.current;
+      activeAbortRef.current?.abort();
+      const controller = new AbortController();
+      activeAbortRef.current = controller;
+
+      if (externalSignal) {
+        if (externalSignal.aborted) {
+          controller.abort();
+          return;
+        }
+        externalSignal.addEventListener('abort', () => controller.abort(), { once: true });
+      }
+
       setLoading(true);
       setError(null);
       try {
@@ -33,15 +53,18 @@ export function HistoryPage({ onOpenJob }: HistoryPageProps) {
             offset: page * HISTORY_PAGE_SIZE,
             status: statusFilter === 'all' ? undefined : statusFilter,
           },
-          signal
+          controller.signal
         );
+        if (seq !== reqSeqRef.current || controller.signal.aborted) return;
         setItems(res.items);
         setTotal(res.total);
       } catch (err) {
-        if ((err as Error).name === 'AbortError') return;
+        if (seq !== reqSeqRef.current || (err as Error).name === 'AbortError') return;
         setError(err instanceof Error ? err.message : 'Failed to load job history');
       } finally {
-        setLoading(false);
+        if (seq === reqSeqRef.current && !controller.signal.aborted) {
+          setLoading(false);
+        }
       }
     },
     [page, statusFilter]
@@ -50,17 +73,36 @@ export function HistoryPage({ onOpenJob }: HistoryPageProps) {
   useEffect(() => {
     const controller = new AbortController();
     load(controller.signal);
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      activeAbortRef.current?.abort();
+    };
   }, [load]);
 
   const handleDelete = async (jobId: string) => {
     setError(null);
     try {
       await deleteResult(jobId);
-      setItems((prev) => prev.filter((item) => item.id !== jobId));
-      setTotal((t) => Math.max(0, t - 1));
+      const nextTotal = Math.max(0, total - 1);
+      const maxValidPage = Math.max(0, Math.ceil(nextTotal / HISTORY_PAGE_SIZE) - 1);
+      if (page > maxValidPage) {
+        setTotal(nextTotal);
+        setPage(maxValidPage);
+      } else {
+        await load();
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to delete job');
+    }
+  };
+
+  const handleStartUploaded = async (jobId: string) => {
+    setError(null);
+    try {
+      await startAnalysis(jobId);
+      onOpenJob(jobId);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to start uploaded job');
     }
   };
 
@@ -174,6 +216,16 @@ export function HistoryPage({ onOpenJob }: HistoryPageProps) {
                     <td>{formatDateTime(item.createdAt)}</td>
                     <td>
                       <div style={{ display: 'flex', gap: '6px' }}>
+                        {item.status === 'pending' && item.stage === 'uploaded' && (
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-primary"
+                            onClick={() => handleStartUploaded(item.id)}
+                          >
+                            <Play size={12} />
+                            <span>Start</span>
+                          </button>
+                        )}
                         <button
                           type="button"
                           className="btn btn-sm btn-primary"

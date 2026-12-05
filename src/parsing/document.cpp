@@ -100,6 +100,11 @@ ParsedSource parse_source(std::string_view src,
 
     out.functions = adapter.extract_functions(tree, opts.k, opts.window, opts.normalization);
 
+    out.symbol_pool.freeze();
+    out.tokens.shrink_to_fit();
+    out.ast_symbols.shrink_to_fit();
+    out.functions.shrink_to_fit();
+
     if (out.effective_token_fp().set.empty() && out.effective_ast_fp().set.empty())
     {
         out.evidence_status = EvidenceStatus::InsufficientEvidence;

@@ -874,4 +874,157 @@ describe('EchoTrace Frontend Components', () => {
       expect(screen.getByText(/Export unavailable/i)).toBeInTheDocument();
     });
   });
+
+  it('HistoryPage clamps page after deleting last row on page 2, guards stale refresh races, and supports starting uploaded jobs', async () => {
+    let callNum = 0;
+    const slowHolder: { resolve: ((r: Response) => void) | null } = { resolve: null };
+    const requestedUrls: string[] = [];
+
+    const makeItem = (id: string, name: string, status = 'completed', stage = 'done') => ({
+      id,
+      name,
+      status,
+      stage,
+      filesCount: 2,
+      baselineCount: 0,
+      config: { k: 5, window: 4, threshold: 0, topN: 0, threads: 0, mode: 'indexed', similarityMode: 'hybrid', weightToken: 0.5, weightAst: 0.5, normalize: true, headerLanguage: 'c' },
+      summary: status === 'completed' ? { highest_similarity: 80, matches_above_threshold: 1 } : null,
+      error: null,
+      createdAt: '2026-12-01T10:00:00Z',
+      startedAt: null,
+      completedAt: null,
+      updatedAt: '2026-12-01T10:00:00Z',
+    });
+
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      requestedUrls.push(`${init?.method || 'GET'} ${url}`);
+      if (init?.method === 'DELETE') {
+        return new Response(JSON.stringify({ deleted: true }), { status: 200 });
+      }
+      if (url.includes('/start')) {
+        return new Response(JSON.stringify({ status: 'pending', stage: 'queued' }), { status: 202 });
+      }
+      callNum += 1;
+      if (callNum === 1) {
+        return new Response(JSON.stringify({ total: 21, items: [makeItem('id-1', 'Page1 Uploaded', 'pending', 'uploaded')] }), { status: 200 });
+      }
+      if (callNum === 2) {
+        return new Response(JSON.stringify({ total: 21, items: [makeItem('id-21', 'Page2 Lone Job')] }), { status: 200 });
+      }
+      if (callNum === 3) {
+        return new Promise<Response>((resolve) => {
+          slowHolder.resolve = resolve;
+        });
+      }
+      return new Response(JSON.stringify({ total: 20, items: [makeItem('id-fresh', 'Fresh Page1 Job')] }), { status: 200 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const onOpenJob = vi.fn();
+    render(<HistoryPage onOpenJob={onOpenJob} />);
+    expect(await screen.findByText('Page1 Uploaded')).toBeInTheDocument();
+
+    // Start uploaded pending job right from History
+    fireEvent.click(screen.getByRole('button', { name: /Start/i }));
+    await waitFor(() => expect(onOpenJob).toHaveBeenCalledWith('id-1'));
+
+    // Move to page 2 and delete the lone item -> must clamp back to Page 1 (offset=0)
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    expect(await screen.findByText('Page2 Lone Job')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByLabelText('Delete job Page2 Lone Job'));
+    // First refresh triggers slow request (#3), immediately trigger manual Refresh (#4) to test stale response rejection
+    await waitFor(() => expect(requestedUrls.some((u) => u.includes('offset=0')) && callNum >= 3).toBe(true));
+    fireEvent.click(screen.getByRole('button', { name: /Refresh/i }));
+
+    expect(await screen.findByText('Fresh Page1 Job')).toBeInTheDocument();
+    // Resolve stale #3 response AFTER #4 -> must NOT overwrite 'Fresh Page1 Job'!
+    slowHolder.resolve?.(new Response(JSON.stringify({ total: 99, items: [makeItem('id-stale', 'Stale Phantom Job')] }), { status: 200 }));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.getByText('Fresh Page1 Job')).toBeInTheDocument();
+    expect(screen.queryByText('Stale Phantom Job')).not.toBeInTheDocument();
+  });
+
+  it('WorkspacePage deletes orphaned pendingJobId on clear, Matrix opens topN-omitted graph edges, and SourceCompare labels AST evidence', async () => {
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith('/api/upload')) {
+        return new Response(JSON.stringify({ jobId: '99999999-9999-4999-8999-999999999999', name: 'T', status: 'pending', filesCount: 1, baselineCount: 0 }), { status: 201 });
+      }
+      if (url.includes('/start')) {
+        return new Response(JSON.stringify({ error: 'Queue full' }), { status: 503 });
+      }
+      if (init?.method === 'DELETE') {
+        return new Response(JSON.stringify({ deleted: true }), { status: 200 });
+      }
+      if (url.includes('/files/')) {
+        return new Response(JSON.stringify({ jobId: 'j1', fileId: 'f1', role: 'submission', displayPath: 'a.cpp', language: 'C++', sizeBytes: 20, sha256: 'abc', parseStatus: 'complete', evidenceStatus: 'sufficient', diagnostics: [], content: 'int a(){return 1;}' }), { status: 200 });
+      }
+      return new Response('{}', { status: 200 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<WorkspacePage onJobStarted={() => {}} />);
+    fireEvent.change(screen.getByLabelText('Select submission files'), {
+      target: { files: [new File(['int a(){return 1;}'], 'a.cpp', { type: 'text/plain' })] },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Start Analysis/i }));
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent(/Queue full/i));
+
+    fireEvent.click(screen.getByRole('button', { name: /Clear/i }));
+    await waitFor(() => {
+      expect(fetchMock.mock.calls.some(([u, opts]) => String(u).includes('/api/results/99999999-9999-4999-8999-999999999999') && opts?.method === 'DELETE')).toBe(true);
+    });
+
+    // SimilarityMatrix renders graph edge cell even when omitted from matches (topN = 1)
+    const onSelectEdgePair = vi.fn();
+    const { files } = buildFixture();
+    render(
+      <SimilarityMatrix
+        files={files.slice(0, 2)}
+        matches={[]}
+        graphEdges={[
+          {
+            source: 0,
+            target: 1,
+            source_path: 'alice/main.cpp',
+            target_path: 'bob/main.cpp',
+            similarity: 77.5,
+            token_similarity: 75,
+            ast_similarity: 80,
+            weighted_similarity: 77.5,
+            shared_fingerprints: 10,
+            region_count: 1,
+            coverage_a: 70,
+            coverage_b: 70,
+            clone_type: 'Type 2',
+          },
+        ]}
+        topN={1}
+        onSelectMatch={() => {}}
+        onSelectEdgePair={onSelectEdgePair}
+      />
+    );
+    const edgeButtons = screen.getAllByRole('button', { name: '77.5%' });
+    fireEvent.click(edgeButtons[0]);
+    expect(onSelectEdgePair).toHaveBeenCalledTimes(1);
+
+    // SourceCompare displays AST symbols instead of tokens when region evidence_channel === 'ast'
+    const fx = buildFixture();
+    const astMatch: MatchPair = {
+      ...fx.match,
+      longest_region_tokens: 9,
+      fragments: [{ ...fx.match.fragments![0], matched_tokens: 9, evidence_channel: 'ast' }],
+    };
+    render(
+      <SourceCompare
+        jobId="j-ast"
+        match={astMatch}
+        files={fx.files}
+        functionMatches={[]}
+        onBack={() => {}}
+      />
+    );
+    expect(await screen.findByText(/9 AST symbols/i)).toBeInTheDocument();
+    expect(screen.getByText(/max 9 AST sym/i)).toBeInTheDocument();
+  });
 });

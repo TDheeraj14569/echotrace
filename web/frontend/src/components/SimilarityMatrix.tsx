@@ -1,12 +1,15 @@
 import { useMemo, useState } from 'react';
-import type { JobFileSummary, MatchPair } from '../types/api';
+import type { GraphEdge, JobFileSummary, MatchPair } from '../types/api';
 import { formatPct, similaritySeverityClass } from '../utils/format';
 
 interface SimilarityMatrixProps {
   files: JobFileSummary[];
   matches: MatchPair[];
+  graphEdges?: GraphEdge[];
   onSelectMatch: (match: MatchPair) => void;
+  onSelectEdgePair?: (lhsFileId: string, rhsFileId: string) => void;
   threshold?: number;
+  topN?: number;
   mode?: 'indexed' | 'exhaustive';
   prunedPairs?: number;
 }
@@ -20,8 +23,11 @@ const PAGE_SIZE = 20;
 export function SimilarityMatrix({
   files,
   matches,
+  graphEdges = [],
   onSelectMatch,
+  onSelectEdgePair,
   threshold = 0,
+  topN = 0,
   mode = 'indexed',
   prunedPairs = 0,
 }: SimilarityMatrixProps) {
@@ -51,6 +57,14 @@ export function SimilarityMatrix({
     }
     return m;
   }, [matches]);
+
+  const edgeMap = useMemo(() => {
+    const m = new Map<string, GraphEdge>();
+    for (const edge of graphEdges) {
+      m.set(pairKey(edge.source_path, edge.target_path), edge);
+    }
+    return m;
+  }, [graphEdges]);
 
   const totalRowPages = Math.max(1, Math.ceil(filteredFiles.length / PAGE_SIZE));
   const totalColPages = Math.max(1, Math.ceil(filteredFiles.length / PAGE_SIZE));
@@ -222,6 +236,27 @@ export function SimilarityMatrix({
 
                   const match = matchMap.get(pairKey(row.displayPath, col.displayPath));
                   if (!match) {
+                    const edge = edgeMap.get(pairKey(row.displayPath, col.displayPath));
+                    if (edge) {
+                      const canInspect = Boolean(onSelectEdgePair && row.fileId && col.fileId);
+                      return (
+                        <td key={col.fileId} style={{ padding: '2px' }}>
+                          <button
+                            type="button"
+                            className={`matrix-cell-btn ${similaritySeverityClass(edge.similarity)}`}
+                            disabled={!canInspect}
+                            onClick={() => canInspect && onSelectEdgePair?.(row.fileId!, col.fileId!)}
+                            title={
+                              canInspect
+                                ? `${row.displayPath} ↔ ${col.displayPath}: ${formatPct(edge.similarity)} (Top ${topN > 0 ? topN : ''} match list omitted full precompute; click to inspect pair)`
+                                : `${row.displayPath} ↔ ${col.displayPath}: ${formatPct(edge.similarity)}`
+                            }
+                          >
+                            {edge.similarity.toFixed(1)}%
+                          </button>
+                        </td>
+                      );
+                    }
                     if (threshold > 0) {
                       return (
                         <td

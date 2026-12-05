@@ -1,7 +1,15 @@
 const { createApp } = require('./app');
 
 function startServer() {
-  const { app, config, engine, close } = createApp();
+  let runtime;
+  try {
+    runtime = createApp();
+  } catch (err) {
+    console.error(`Failed to start EchoTrace backend: ${err.message}`);
+    process.exit(1);
+    return null;
+  }
+  const { app, config, engine, close } = runtime;
   const server = app.listen(config.port, config.host, async () => {
     const info = await engine.verifyBinary();
     console.log(

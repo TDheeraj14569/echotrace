@@ -189,7 +189,12 @@ export function SourceCompare({
               {match.shared_fingerprints}
             </div>
             <div className="stat-note">
-              {match.region_count} region(s) · max {match.longest_region_tokens} tok
+              {match.region_count} region(s) · max {match.longest_region_tokens}{' '}
+              {regions.length > 0 && regions.every((r) => r.evidence_channel === 'ast')
+                ? 'AST sym'
+                : regions.some((r) => r.evidence_channel === 'ast')
+                  ? 'units'
+                  : 'tok'}
             </div>
           </div>
         </div>
@@ -214,7 +219,8 @@ export function SourceCompare({
                 <span className="badge badge-accent">
                   A L{currentRegion.a_start_line}-{currentRegion.a_end_line} ↔ B L
                   {currentRegion.b_start_line}-{currentRegion.b_end_line} ·{' '}
-                  {currentRegion.matched_tokens} tokens ·{' '}
+                  {currentRegion.matched_tokens}{' '}
+                  {currentRegion.evidence_channel === 'ast' ? 'AST symbols' : 'tokens'} ·{' '}
                   {currentRegion.exact_lexical_match ? 'Exact lexical' : 'Structural/Renamed'}
                 </span>
               )}

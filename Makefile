@@ -1,13 +1,14 @@
 # EchoTrace GNU Make wrapper around CMake / CTest.
 BUILD_DIR ?= build/release
 BUILD_TYPE ?= Release
+CMAKE_GENERATOR ?= $(shell command -v ninja >/dev/null 2>&1 && echo Ninja || echo "Unix Makefiles")
 
 .PHONY: all cli lib test tests bench debug clean
 
 all: cli tests
 
 $(BUILD_DIR)/CMakeCache.txt: CMakeLists.txt cmake/ThirdParty.cmake
-	cmake -S . -B $(BUILD_DIR) -DCMAKE_BUILD_TYPE=$(BUILD_TYPE) -DECHOTRACE_BUILD_TESTS=ON -DECHOTRACE_BUILD_BENCH=ON
+	cmake -S . -B $(BUILD_DIR) -G "$(CMAKE_GENERATOR)" -DCMAKE_BUILD_TYPE=$(BUILD_TYPE) -DECHOTRACE_BUILD_TESTS=ON -DECHOTRACE_BUILD_BENCH=ON
 
 cli: $(BUILD_DIR)/CMakeCache.txt
 	cmake --build $(BUILD_DIR) --target echotrace --parallel

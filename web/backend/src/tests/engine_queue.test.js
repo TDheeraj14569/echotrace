@@ -217,3 +217,93 @@ test('Engine escalates SIGTERM-ignoring process to SIGKILL and handles error+clo
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('Engine shutdown kills active benchmark children, rejects waiters, enforces queue bounds, and caches verifyBinary', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'echotrace-eng2-'));
+  const store = createSqliteStore(path.join(dir, 'test2.sqlite'));
+  let execCalls = 0;
+  const benchChildren = [];
+
+  const engine = createEngineService(
+    {
+      echotraceBin: 'dummy-echotrace',
+      maxConcurrentAnalyses: 1,
+      maxQueuedJobs: 2,
+      maxQueuedBenchmarks: 1,
+      analysisTimeoutMs: 5000,
+      benchmarkTimeoutMs: 5000,
+    },
+    store,
+    {
+      execFile: (_bin, _args, _opts, cb) => {
+        execCalls += 1;
+        cb(null, 'EchoTrace 2.0.0\nAlgorithm: 2.0.0-winnow64-tsast\n', '');
+      },
+      spawn: () => {
+        const ch = new EventEmitter();
+        ch.stdout = new EventEmitter();
+        ch.stderr = new EventEmitter();
+        ch.signals = [];
+        ch.kill = (sig = 'SIGTERM') => {
+          ch.signals.push(sig);
+          if (sig === 'SIGTERM') {
+            process.nextTick(() => {
+              ch.signalCode = 'SIGTERM';
+              ch.emit('close', null, 'SIGTERM');
+            });
+          }
+        };
+        benchChildren.push(ch);
+        return ch;
+      },
+    }
+  );
+
+  try {
+    // 1. verifyBinary caches positive checks
+    const v1 = await engine.verifyBinary();
+    const v2 = await engine.verifyBinary();
+    assert.equal(v1.available, true);
+    assert.equal(v2.available, true);
+    assert.equal(execCalls, 1);
+    await engine.verifyBinary({ forceRefresh: true });
+    assert.equal(execCalls, 2);
+
+    // 2. Analysis queue bound rejects when queued jobs exceed maxQueuedJobs
+    const jActive = crypto.randomUUID();
+    const jQ1 = crypto.randomUUID();
+    const jQ2 = crypto.randomUUID();
+    const jQ3 = crypto.randomUUID();
+    [jActive, jQ1, jQ2, jQ3].forEach((id) => seedJob(store, dir, id));
+    engine.enqueue(jActive);
+    engine.enqueue(jQ1);
+    engine.enqueue(jQ2);
+    assert.throws(() => engine.enqueue(jQ3), (err) => err.code === 'QUEUE_FULL' && err.status === 503);
+
+    // 3. Benchmark queue bound + active benchmark termination on shutdown()
+    const b1 = engine.runBenchmark({ files: 20, lines: 20, seed: 1, threshold: 35, similarityMode: 'hybrid', threads: 1 });
+    const b2 = engine.runBenchmark({ files: 20, lines: 20, seed: 2, threshold: 35, similarityMode: 'hybrid', threads: 1 });
+    await assert.rejects(
+      engine.runBenchmark({ files: 20, lines: 20, seed: 3, threshold: 35, similarityMode: 'hybrid', threads: 1 }),
+      (err) => err.code === 'QUEUE_FULL' && err.status === 503
+    );
+
+    await engine.shutdown();
+    const settled = await Promise.allSettled([b1, b2]);
+    assert.equal(settled[0].status, 'rejected');
+    assert.equal(settled[0].reason.code, 'SERVICE_SHUTTING_DOWN');
+    assert.equal(settled[1].status, 'rejected');
+    assert.equal(settled[1].reason.code, 'SERVICE_SHUTTING_DOWN');
+    assert.equal(benchChildren.at(-1).signals.includes('SIGTERM'), true);
+
+    assert.throws(() => engine.enqueue(jQ3), (err) => err.code === 'SERVICE_SHUTTING_DOWN');
+    await assert.rejects(
+      engine.runBenchmark({ files: 20, lines: 20, seed: 4, threshold: 35, similarityMode: 'hybrid', threads: 1 }),
+      (err) => err.code === 'SERVICE_SHUTTING_DOWN'
+    );
+  } finally {
+    await engine.shutdown();
+    store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

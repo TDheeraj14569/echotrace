@@ -48,8 +48,8 @@ struct MatchedRegion
 struct FragmentOptions
 {
     std::size_t max_anchors_per_hash = 16;
-    std::size_t max_token_gap = 6;
-    std::size_t max_diagonal_drift = 4;
+    std::size_t max_token_gap = 12;
+    std::size_t max_diagonal_drift = 8;
     std::size_t max_regions = 64;
     std::size_t max_snippet_bytes = 4096;
     SimilarityMode similarity_mode = SimilarityMode::Hybrid;

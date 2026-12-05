@@ -541,10 +541,14 @@ analysis::AnalysisResult run_from_manifest(const Cli& cli, const analysis::Analy
     if (!baseline_docs.empty())
     {
         base_corpus = analysis::build_baseline_from_sources(baseline_docs);
+        for (const auto& bd : baseline_docs)
+        {
+            base_corpus.warnings.insert(base_corpus.warnings.end(), bd.warnings.begin(), bd.warnings.end());
+        }
     }
     else if (!opts.baseline_path.empty())
     {
-        base_corpus = analysis::load_baseline(opts.baseline_path, po);
+        base_corpus = analysis::load_baseline(opts.baseline_path, po, opts.max_file_bytes);
     }
 
     std::vector<std::pair<std::string, std::string>> file_specs;
@@ -627,7 +631,7 @@ int run_analyze_or_compare(const Cli& cli, bool compare_two)
         analysis::BaselineCorpus base_corpus;
         if (!opts.baseline_path.empty())
         {
-            base_corpus = analysis::load_baseline(opts.baseline_path, po);
+            base_corpus = analysis::load_baseline(opts.baseline_path, po, opts.max_file_bytes);
         }
 
         std::vector<ParsedSource> srcs;

@@ -214,10 +214,36 @@ test('Validation sanitizes paths, disambiguates duplicates, and rejects bad conf
     // Pending jobs must never be purged even if oldTs
     assert.equal(db2.countJobs(), 2);
 
+    // Unstarted uploaded jobs expire without touching queued jobs
+    const idOldUploaded = crypto.randomUUID();
+    const uploadDirOld = path.join(dir2, 'old-upload');
+    fs.mkdirSync(uploadDirOld, { recursive: true });
+    db2.createJobWithFiles({
+      id: idOldUploaded, name: 'OldUploaded', status: 'pending', stage: 'uploaded', config_json: '{}',
+      manifest_path: null, storage_dir: uploadDirOld, created_at: oldTs, updated_at: oldTs,
+    }, []);
+    assert.deepEqual(
+      db2.listExpiredUploadedJobs('2025-01-01T00:00:00.000Z').map((r) => r.id),
+      [idOldUploaded]
+    );
+    const { cleanupExpiredJobsOnDisk } = require('../app');
+    const removedCount = cleanupExpiredJobsOnDisk(db2, { jobRetentionDays: 30, uploadedJobExpiryMinutes: 60 });
+    assert.equal(removedCount, 1);
+    assert.equal(fs.existsSync(uploadDirOld), false);
+    assert.equal(db2.getJobMeta(idOldUploaded), null);
+    assert.ok(db2.getJobMeta(idQueued));
+
     db2.close();
     db2.close(); // Idempotent double-close check
   } finally {
     db2.close();
     fs.rmSync(dir2, { recursive: true, force: true });
   }
+
+  // Non-loopback host binding guard
+  const { createConfig, validateSecurityPosture } = require('../config');
+  assert.doesNotThrow(() => validateSecurityPosture(createConfig({ host: '127.0.0.1' })));
+  assert.throws(() => validateSecurityPosture(createConfig({ host: '0.0.0.0' })), /Refusing to bind unauthenticated/);
+  assert.doesNotThrow(() => validateSecurityPosture(createConfig({ host: '0.0.0.0', apiKey: 'ci-key' })));
+  assert.doesNotThrow(() => validateSecurityPosture(createConfig({ host: '0.0.0.0', allowUnauthenticatedBind: true })));
 });

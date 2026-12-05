@@ -1,6 +1,6 @@
 import { FileCode2, FolderUp, Play, Trash2, UploadCloud } from 'lucide-react';
 import { useState, type ChangeEvent, type DragEvent } from 'react';
-import { startAnalysis, uploadWorkspace, type UploadEntry } from '../api/client';
+import { deleteResult, startAnalysis, uploadWorkspace, type UploadEntry } from '../api/client';
 import type { AnalysisConfig, ComparisonMode, HeaderLanguage, SimilarityMode } from '../types/api';
 import { detectExtensionLanguage, formatBytes } from '../utils/format';
 
@@ -80,13 +80,20 @@ export function WorkspacePage({ onJobStarted }: WorkspacePageProps) {
   const [submitting, setSubmitting] = useState(false);
   const [pendingJobId, setPendingJobId] = useState<string | null>(null);
 
+  const resetPendingUpload = () => {
+    if (!pendingJobId) return;
+    const staleId = pendingJobId;
+    setPendingJobId(null);
+    void deleteResult(staleId).catch(() => {});
+  };
+
   const handleFilesAdded = (
     incoming: FileList | null,
     target: 'submission' | 'baseline'
   ) => {
     if (!incoming || incoming.length === 0) return;
     setError(null);
-    setPendingJobId(null);
+    resetPendingUpload();
     if (target === 'submission') {
       const { next, rejected } = mergeUploadedFiles(
         submissions,
@@ -232,7 +239,7 @@ export function WorkspacePage({ onJobStarted }: WorkspacePageProps) {
                 className="btn btn-sm"
                 onClick={() => {
                   setSubmissions([]);
-                  setPendingJobId(null);
+                  resetPendingUpload();
                 }}
               >
                 <Trash2 size={13} />
@@ -312,7 +319,7 @@ export function WorkspacePage({ onJobStarted }: WorkspacePageProps) {
                         setSubmissions((prev) =>
                           prev.filter((x) => x.displayPath !== item.displayPath)
                         );
-                        setPendingJobId(null);
+                        resetPendingUpload();
                       }}
                     >
                       ×
@@ -340,7 +347,7 @@ export function WorkspacePage({ onJobStarted }: WorkspacePageProps) {
                 className="btn btn-sm"
                 onClick={() => {
                   setBaseline([]);
-                  setPendingJobId(null);
+                  resetPendingUpload();
                 }}
               >
                 <Trash2 size={13} />
@@ -417,7 +424,7 @@ export function WorkspacePage({ onJobStarted }: WorkspacePageProps) {
                         setBaseline((prev) =>
                           prev.filter((x) => x.displayPath !== item.displayPath)
                         );
-                        setPendingJobId(null);
+                        resetPendingUpload();
                       }}
                     >
                       ×

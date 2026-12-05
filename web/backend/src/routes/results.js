@@ -247,6 +247,53 @@ function createResultsRouter(store, engine) {
     }
   });
 
+  router.get('/:id/compare', async (req, res, next) => {
+    try {
+      const id = assertValidUuid(req.params.id, 'id');
+      const lhsFileId = assertValidFileId(req.query.lhsFileId);
+      const rhsFileId = assertValidFileId(req.query.rhsFileId);
+      if (lhsFileId === rhsFileId) {
+        throw new HttpError(400, 'Cannot compare a submission file against itself', 'INVALID_COMPARE_PAIR');
+      }
+
+      const job = store.getJobMeta(id);
+      if (!job) {
+        throw new HttpError(404, `Analysis job '${id}' not found`, 'NOT_FOUND');
+      }
+      if (job.status !== 'completed') {
+        throw new HttpError(409, `Comparison requires a completed job (currently '${job.status}')`, 'JOB_NOT_COMPLETED', {
+          status: job.status,
+        });
+      }
+
+      const lhs = store.getJobFileById(id, lhsFileId);
+      const rhs = store.getJobFileById(id, rhsFileId);
+      if (!lhs || !rhs) {
+        throw new HttpError(404, 'Requested submission file(s) not found in job', 'FILE_NOT_FOUND');
+      }
+      if (lhs.role !== 'submission' || rhs.role !== 'submission') {
+        throw new HttpError(400, 'Pair comparison is only supported between submission files', 'INVALID_COMPARE_PAIR');
+      }
+      if (!isPathInside(job.storage_dir, lhs.disk_path) || !isPathInside(job.storage_dir, rhs.disk_path)) {
+        throw new HttpError(403, 'Refused access outside job storage directory', 'PATH_TRAVERSAL');
+      }
+      if (!fs.existsSync(lhs.disk_path) || !fs.existsSync(rhs.disk_path)) {
+        throw new HttpError(404, 'Stored source file(s) no longer exist on disk', 'FILE_MISSING');
+      }
+
+      const jobConfig = JSON.parse(job.config_json);
+      const comparison = await engine.comparePair(lhs, rhs, jobConfig);
+      res.json({
+        jobId: id,
+        lhsFileId: lhs.id,
+        rhsFileId: rhs.id,
+        ...comparison,
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
   router.get('/:id/export', async (req, res, next) => {
     try {
       const id = assertValidUuid(req.params.id, 'id');

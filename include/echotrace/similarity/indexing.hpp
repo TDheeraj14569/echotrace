@@ -33,7 +33,7 @@ struct InvertedIndex
 struct IndexingOptions
 {
     std::size_t min_docs_for_df_prune = 100;
-    double max_df_ratio = 0.75; // Prune postings present in >75% of large-language-group files
+    double max_df_ratio = 0.0; // Disabled by default so mass-copy clusters retain full recall; >0 prunes extreme boilerplate
 };
 
 /// Build a language-partitioned inverted index using effective (post-baseline) fingerprints.

@@ -21,6 +21,7 @@ void walk(const stdfs::path& current,
           const DiscoveryOptions& options,
           std::unordered_set<std::string>& visited_dirs,
           std::unordered_set<std::string>& active_ancestors,
+          std::size_t& ignored_dir_count,
           std::vector<DiscoveredFile>& out)
 {
     std::error_code ec;
@@ -95,9 +96,10 @@ void walk(const stdfs::path& current,
         {
             if (is_ignored_directory(name))
             {
+                ++ignored_dir_count;
                 continue;
             }
-            walk(entry.path(), base, options, visited_dirs, active_ancestors, out);
+            walk(entry.path(), base, options, visited_dirs, active_ancestors, ignored_dir_count, out);
         }
         else if (stdfs::is_regular_file(target_status))
         {
@@ -180,7 +182,14 @@ std::vector<DiscoveredFile> discover_sources(const std::string& root,
     {
         std::unordered_set<std::string> visited_dirs;
         std::unordered_set<std::string> active_ancestors;
-        walk(root_path, root_path, options, visited_dirs, active_ancestors, out);
+        std::size_t ignored_dir_count = 0;
+        walk(root_path, root_path, options, visited_dirs, active_ancestors, ignored_dir_count, out);
+        if (options.warnings && ignored_dir_count > 0)
+        {
+            options.warnings->push_back(
+                "ignored " + std::to_string(ignored_dir_count) +
+                " build/dependency/hidden directory(ies) (e.g. build, node_modules, .git)");
+        }
     }
     else if (stdfs::is_regular_file(status))
     {

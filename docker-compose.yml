@@ -13,8 +13,11 @@ services:
       - PORT=3001
       - ECHOTRACE_MAX_CONCURRENT=2
       - ECHOTRACE_ANALYSIS_TIMEOUT_MS=60000
-      - ECHOTRACE_JOB_RETENTION_DAYS=7
+      - ECHOTRACE_RETENTION_DAYS=7
+      - ECHOTRACE_UPLOAD_EXPIRY_MINUTES=60
       - ECHOTRACE_API_KEY=${ECHOTRACE_API_KEY:-}
+      # Ports above bind only to 127.0.0.1 for local workstation use; clear this and set ECHOTRACE_API_KEY if exposing publicly.
+      - ECHOTRACE_ALLOW_UNAUTHENTICATED_BIND=${ECHOTRACE_ALLOW_UNAUTHENTICATED_BIND:-true}
     mem_limit: 1g
     restart: unless-stopped
 

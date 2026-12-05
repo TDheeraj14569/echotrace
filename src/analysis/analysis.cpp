@@ -12,6 +12,7 @@
 #include <map>
 #include <mutex>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace echotrace::analysis
 {
@@ -25,12 +26,6 @@ double elapsed_ms(Clock::time_point a, Clock::time_point b) noexcept
 {
     return std::chrono::duration<double, std::milli>(b - a).count();
 }
-
-struct PairWorkItem
-{
-    std::size_t lhs = 0;
-    std::size_t rhs = 0;
-};
 
 using IdfMapByLang = std::unordered_map<int, std::unordered_map<std::uint64_t, double>>;
 
@@ -176,7 +171,14 @@ AnalysisResult analyze(std::vector<ParsedSource> sources,
         base_po.ast_window = options.ast_window;
         base_po.normalization = options.normalization;
         base_po.detection = options.detection;
-        result.baseline = load_baseline(options.baseline_path, base_po);
+        result.baseline = load_baseline(options.baseline_path, base_po, options.max_file_bytes);
+    }
+
+    if (!result.baseline.warnings.empty())
+    {
+        result.warnings.insert(result.warnings.end(),
+                               result.baseline.warnings.begin(),
+                               result.baseline.warnings.end());
     }
 
     if (!result.baseline.empty())
@@ -251,45 +253,46 @@ AnalysisResult analyze(std::vector<ParsedSource> sources,
 
     // Step 2: Candidate pair selection (Indexed vs Exhaustive same-language pairs).
     const auto t_idx0 = Clock::now();
-    std::vector<PairWorkItem> pairs;
+    std::vector<std::pair<std::size_t, std::size_t>> indexed_pairs;
 
     const bool use_exhaustive =
         (options.mode == ComparisonMode::Exhaustive) ||
         (options.threshold <= 0.0 && options.include_zero_overlap_in_indexed);
 
+    struct ExhaustiveRow
+    {
+        const std::vector<std::size_t>* docs = nullptr;
+        std::size_t row = 0;
+    };
+    std::vector<ExhaustiveRow> exhaustive_rows;
+
     if (use_exhaustive)
     {
-        pairs.reserve(same_lang_pairs);
-        for (const auto& [lk, idxs] : docs_by_lang)
+        // Avoid allocating O(N^2) PairWorkItem vectors for multi-thousand-file exhaustive runs.
+        std::vector<int> sorted_langs;
+        sorted_langs.reserve(docs_by_lang.size());
+        for (const auto& [lk, _] : docs_by_lang)
         {
-            (void)lk;
-            for (std::size_t a = 0; a < idxs.size(); ++a)
+            sorted_langs.push_back(lk);
+        }
+        std::sort(sorted_langs.begin(), sorted_langs.end());
+
+        for (const int lk : sorted_langs)
+        {
+            const auto& idxs = docs_by_lang.at(lk);
+            for (std::size_t a = 0; a + 1 < idxs.size(); ++a)
             {
-                for (std::size_t b = a + 1; b < idxs.size(); ++b)
-                {
-                    pairs.push_back({idxs[a], idxs[b]});
-                }
+                exhaustive_rows.push_back(ExhaustiveRow{&idxs, a});
             }
         }
-        std::sort(pairs.begin(), pairs.end(),
-                  [](const PairWorkItem& x, const PairWorkItem& y)
-                  {
-                      if (x.lhs != y.lhs) return x.lhs < y.lhs;
-                      return x.rhs < y.rhs;
-                  });
         result.summary.candidate_pairs = same_lang_pairs;
     }
     else
     {
         const auto inv = indexing::build_index(result.sources, options.similarity_mode);
-        const auto cand = indexing::candidate_pairs(
+        indexed_pairs = indexing::candidate_pairs(
             inv, options.min_shared_for_candidate, options.similarity_mode, {}, &result.warnings);
-        pairs.reserve(cand.size());
-        for (const auto& [i, j] : cand)
-        {
-            pairs.push_back({i, j});
-        }
-        result.summary.candidate_pairs = pairs.size();
+        result.summary.candidate_pairs = indexed_pairs.size();
     }
 
     const auto t_idx1 = Clock::now();
@@ -298,7 +301,7 @@ AnalysisResult analyze(std::vector<ParsedSource> sources,
     // Step 3: Lock-free parallel comparison without O(N^2) empty-match allocation.
     const auto t_cmp0 = Clock::now();
     const std::size_t workers = resolve_worker_count(options.threads);
-    const std::size_t total_work = pairs.size();
+    const std::size_t total_work = use_exhaustive ? same_lang_pairs : indexed_pairs.size();
     result.summary.evaluated_pairs = total_work;
     result.summary.pruned_pairs = (same_lang_pairs >= total_work)
         ? (same_lang_pairs - total_work)
@@ -311,58 +314,110 @@ AnalysisResult analyze(std::vector<ParsedSource> sources,
             " zero-overlap pair(s) at --threshold 0; pass --mode exhaustive to inspect zero-overlap pairs.");
     }
 
+    auto match_cmp = [](const Match& x, const Match& y) noexcept
+    {
+        if (x.similarity != y.similarity) return x.similarity > y.similarity;
+        if (x.max_containment != y.max_containment) return x.max_containment > y.max_containment;
+        if (x.lhs != y.lhs) return x.lhs < y.lhs;
+        return x.rhs < y.rhs;
+    };
+
+    auto qualifies_threshold = [&](const Match& m) noexcept -> bool
+    {
+        if (options.threshold <= 0.0)
+        {
+            return m.evidence_status == EvidenceStatus::Sufficient || use_exhaustive;
+        }
+        if (m.evidence_status != EvidenceStatus::Sufficient)
+        {
+            return false;
+        }
+        return (m.similarity + 1e-9 >= options.threshold) ||
+               (m.max_containment + 1e-9 >= options.threshold);
+    };
+
+    const std::size_t bucket_keep_cap = (options.max_kept_matches > 0)
+        ? std::max(options.max_kept_matches, options.top_n)
+        : std::size_t{0};
+
     std::vector<Match> kept;
     double highest_sim = 0.0;
     double sum_qualifying_sim = 0.0;
     std::size_t sufficient_evaluated = 0;
     double sum_sufficient_sim = 0.0;
+    std::size_t matches_above_thresh = 0;
 
-    if (total_work > 0)
+    const std::size_t work_items = use_exhaustive ? exhaustive_rows.size() : indexed_pairs.size();
+    if (work_items > 0)
     {
-        const std::size_t num_buckets = std::min(workers, std::max<std::size_t>(1, total_work));
+        const std::size_t num_buckets = std::min(workers, std::max<std::size_t>(1, work_items));
         std::vector<std::vector<Match>> buckets(num_buckets);
         std::vector<double> bucket_max(num_buckets, 0.0);
         std::vector<double> bucket_sum(num_buckets, 0.0);
         std::vector<std::size_t> bucket_suff(num_buckets, 0);
+        std::vector<std::size_t> bucket_above(num_buckets, 0);
+        std::vector<double> bucket_above_sum(num_buckets, 0.0);
 
-        const std::size_t chunk_size = (total_work + num_buckets - 1) / num_buckets;
-        parallel_for_indices(num_buckets, workers, [&](std::size_t b)
+        auto record_pair = [&](std::size_t b, std::size_t lhs, std::size_t rhs)
         {
-            const std::size_t begin = b * chunk_size;
-            const std::size_t end = std::min(total_work, begin + chunk_size);
-            auto& out_vec = buckets[b];
-            double local_max = 0.0;
-            double local_sum = 0.0;
-            std::size_t local_suff = 0;
+            auto m = evaluate_pair_scores(
+                lhs, rhs, result.sources, options, tok_idf_by_lang, ast_idf_by_lang);
 
-            for (std::size_t idx = begin; idx < end; ++idx)
+            if (m.evidence_status == EvidenceStatus::Sufficient)
             {
-                auto m = evaluate_pair_scores(
-                    pairs[idx].lhs, pairs[idx].rhs, result.sources, options,
-                    tok_idf_by_lang, ast_idf_by_lang);
-
-                if (m.evidence_status == EvidenceStatus::Sufficient)
+                if (m.similarity > bucket_max[b]) bucket_max[b] = m.similarity;
+                bucket_sum[b] += m.similarity;
+                ++bucket_suff[b];
+                if (m.similarity + 1e-9 >= options.threshold ||
+                    m.max_containment + 1e-9 >= options.threshold)
                 {
-                    if (m.similarity > local_max) local_max = m.similarity;
-                    local_sum += m.similarity;
-                    ++local_suff;
-                }
-
-                const bool keep_pair = (options.threshold <= 0.0)
-                    ? (m.evidence_status == EvidenceStatus::Sufficient || use_exhaustive)
-                    : (m.evidence_status == EvidenceStatus::Sufficient &&
-                       m.similarity + 1e-9 >= options.threshold);
-
-                if (keep_pair)
-                {
-                    out_vec.push_back(std::move(m));
+                    ++bucket_above[b];
+                    bucket_above_sum[b] += m.similarity;
                 }
             }
 
-            bucket_max[b] = local_max;
-            bucket_sum[b] = local_sum;
-            bucket_suff[b] = local_suff;
-        });
+            if (qualifies_threshold(m))
+            {
+                auto& out_vec = buckets[b];
+                out_vec.push_back(std::move(m));
+                if (bucket_keep_cap > 0 && out_vec.size() >= bucket_keep_cap * 2)
+                {
+                    std::sort(out_vec.begin(), out_vec.end(), match_cmp);
+                    out_vec.resize(bucket_keep_cap);
+                }
+            }
+        };
+
+        if (use_exhaustive)
+        {
+            parallel_for_indices(num_buckets, workers, [&](std::size_t b)
+            {
+                // Round-robin over rows balances O(N^2) triangular row sizes evenly.
+                for (std::size_t r = b; r < exhaustive_rows.size(); r += num_buckets)
+                {
+                    const auto& er = exhaustive_rows[r];
+                    const auto& idxs = *er.docs;
+                    const std::size_t lhs = idxs[er.row];
+                    for (std::size_t col = er.row + 1; col < idxs.size(); ++col)
+                    {
+                        record_pair(b, lhs, idxs[col]);
+                    }
+                }
+            });
+        }
+        else
+        {
+            const std::size_t chunk_size = (indexed_pairs.size() + num_buckets - 1) / num_buckets;
+            parallel_for_indices(num_buckets, workers, [&](std::size_t b)
+            {
+                const std::size_t begin = b * chunk_size;
+                const std::size_t end = std::min(indexed_pairs.size(), begin + chunk_size);
+                for (std::size_t idx = begin; idx < end; ++idx)
+                {
+                    record_pair(b, indexed_pairs[idx].first, indexed_pairs[idx].second);
+                }
+            });
+        }
 
         std::size_t total_kept = 0;
         for (std::size_t b = 0; b < num_buckets; ++b)
@@ -371,6 +426,8 @@ AnalysisResult analyze(std::vector<ParsedSource> sources,
             highest_sim = std::max(highest_sim, bucket_max[b]);
             sum_sufficient_sim += bucket_sum[b];
             sufficient_evaluated += bucket_suff[b];
+            matches_above_thresh += bucket_above[b];
+            sum_qualifying_sim += bucket_above_sum[b];
         }
         kept.reserve(total_kept);
         for (auto& vec : buckets)
@@ -382,29 +439,26 @@ AnalysisResult analyze(std::vector<ParsedSource> sources,
         }
     }
 
-    // Free candidate pair list immediately before fragment reconstruction.
+    // Free candidate indices immediately before fragment reconstruction.
     {
-        std::vector<PairWorkItem> empty_pairs;
-        pairs.swap(empty_pairs);
+        std::vector<std::pair<std::size_t, std::size_t>> empty_idx;
+        indexed_pairs.swap(empty_idx);
+        std::vector<ExhaustiveRow> empty_rows;
+        exhaustive_rows.swap(empty_rows);
     }
 
-    std::sort(kept.begin(), kept.end(),
-              [](const Match& x, const Match& y)
-              {
-                  if (x.similarity != y.similarity) return x.similarity > y.similarity;
-                  if (x.lhs != y.lhs) return x.lhs < y.lhs;
-                  return x.rhs < y.rhs;
-              });
+    std::sort(kept.begin(), kept.end(), match_cmp);
 
-    std::size_t matches_above_thresh = 0;
-    for (const auto& m : kept)
+    if (bucket_keep_cap > 0 && kept.size() > bucket_keep_cap)
     {
-        if (m.evidence_status == EvidenceStatus::Sufficient &&
-            m.similarity + 1e-9 >= options.threshold)
-        {
-            ++matches_above_thresh;
-            sum_qualifying_sim += m.similarity;
-        }
+        kept.resize(bucket_keep_cap);
+    }
+
+    if (options.top_n == 0 && options.max_kept_matches > 0 && matches_above_thresh > options.max_kept_matches)
+    {
+        result.warnings.push_back(
+            "Match list capped at " + std::to_string(kept.size()) + " of " +
+            std::to_string(matches_above_thresh) + " qualifying pairs to bound memory; pass --top N to override.");
     }
 
     result.summary.matches_above_threshold = matches_above_thresh;
@@ -416,9 +470,13 @@ AnalysisResult analyze(std::vector<ParsedSource> sources,
     const auto t_cmp1 = Clock::now();
     result.summary.timings.comparison_ms = elapsed_ms(t_cmp0, t_cmp1);
 
-    // Step 4: Bounded parallel matched-region reconstruction & function matching on full kept set
-    // (WITHOUT arbitrary 4-thread cap and BEFORE --top N truncation!).
+    // Step 4: Bounded parallel matched-region reconstruction & function matching ONLY on
+    // matches surviving --top N (saving memory on massive boilerplate corpora), while keeping
+    // full graph edges over all kept qualifying pairs.
     const auto t_frag0 = Clock::now();
+    const std::size_t report_count = (options.top_n > 0)
+        ? std::min(kept.size(), options.top_n)
+        : kept.size();
 
     FunctionMatchOptions fn_opts;
     fn_opts.min_similarity = options.threshold;
@@ -429,9 +487,9 @@ AnalysisResult analyze(std::vector<ParsedSource> sources,
     fragments::FragmentOptions frag_opts = options.fragment_options;
     frag_opts.similarity_mode = options.similarity_mode;
 
-    std::vector<std::vector<FunctionMatch>> per_pair_funcs(kept.size());
+    std::vector<std::vector<FunctionMatch>> per_pair_funcs(report_count);
 
-    parallel_for_indices(kept.size(), workers, [&](std::size_t idx)
+    parallel_for_indices(report_count, workers, [&](std::size_t idx)
     {
         auto& m = kept[idx];
         const auto& a = result.sources[m.lhs];
@@ -453,7 +511,7 @@ AnalysisResult analyze(std::vector<ParsedSource> sources,
             m.region_count = rec.regions.size();
             m.regions = std::move(rec.regions);
 
-            if (m.similarity > 0.0 || options.threshold <= 0.0)
+            if (m.similarity > 0.0 || m.max_containment > 0.0 || options.threshold <= 0.0)
             {
                 per_pair_funcs[idx] = match_functions_pair(a, b, m.lhs, m.rhs, fn_opts);
                 m.matched_function_count = per_pair_funcs[idx].size();
@@ -506,14 +564,21 @@ AnalysisResult analyze(std::vector<ParsedSource> sources,
     const auto t_frag1 = Clock::now();
     result.summary.timings.fragments_ms = elapsed_ms(t_frag0, t_frag1);
 
-    // Step 5: Build relationship graph over ALL qualifying matches BEFORE applying --top N!
+    // Step 5: Build relationship graph over ALL qualifying kept matches BEFORE applying --top N!
     const auto t_graph0 = Clock::now();
     std::vector<graph::EdgeInput> edge_inputs;
     edge_inputs.reserve(kept.size());
-    for (const auto& m : kept)
+    for (std::size_t idx = 0; idx < kept.size(); ++idx)
     {
+        const auto& m = kept[idx];
         if (m.evidence_status != EvidenceStatus::Sufficient) continue;
-        if (m.similarity <= 0.0 || m.similarity + 1e-9 < options.threshold) continue;
+        if (m.similarity <= 0.0 && m.max_containment <= 0.0) continue;
+        if (m.similarity + 1e-9 < options.threshold && m.max_containment + 1e-9 < options.threshold) continue;
+
+        const bool has_reconstructed = (idx < report_count);
+        const CloneType edge_clone_type = has_reconstructed
+            ? m.clone_type
+            : ((m.similarity >= 80.0 || m.ast_similarity >= 85.0) ? CloneType::Type2 : CloneType::Type3);
         edge_inputs.push_back(graph::EdgeInput{
             m.lhs,
             m.rhs,
@@ -523,20 +588,20 @@ AnalysisResult analyze(std::vector<ParsedSource> sources,
             m.weighted_similarity,
             m.shared_token_fingerprints + m.shared_ast_fingerprints,
             m.region_count,
-            m.coverage_a,
-            m.coverage_b,
-            m.clone_type,
-            m.evidence_status
+            has_reconstructed ? m.coverage_a : m.containment_a,
+            has_reconstructed ? m.coverage_b : m.containment_b,
+            edge_clone_type,
+            m.evidence_status,
+            m.max_containment
         });
     }
     result.graph = graph::build_clone_graph(result.sources, edge_inputs);
     const auto t_graph1 = Clock::now();
     result.summary.timings.graph_ms = elapsed_ms(t_graph0, t_graph1);
 
-    // Truncate returned matches list ONLY AFTER graph and summary reflect full qualifying corpus.
-    if (options.top_n != 0 && kept.size() > options.top_n)
+    if (kept.size() > report_count)
     {
-        kept.resize(options.top_n);
+        kept.resize(report_count);
     }
 
     result.matches = std::move(kept);
@@ -553,7 +618,72 @@ AnalysisResult analyze_directory(const std::string& root, const AnalysisOptions&
     d_opts.deduplicate = true;
     d_opts.warnings = &disc_warnings;
 
-    const auto discovered = fs::discover_sources(root, d_opts);
+    auto discovered = fs::discover_sources(root, d_opts);
+
+    // Exclude any baseline files/directory nested inside the submission root so starter files
+    // passed via --baseline are never also scored as student submissions.
+    if (!options.baseline_path.empty())
+    {
+        namespace stdfs = std::filesystem;
+        auto canonical_norm = [](const stdfs::path& p) -> std::string
+        {
+            std::error_code ec;
+            stdfs::path cp = stdfs::weakly_canonical(p, ec);
+            std::string s = text::normalize_slashes((ec ? p.lexically_normal() : cp).string());
+            while (s.size() > 1 && s.back() == '/') s.pop_back();
+#ifdef _WIN32
+            s = text::to_lower(s);
+#endif
+            return s;
+        };
+
+        std::unordered_set<std::string> base_files_canon;
+        std::string base_dir_canon;
+        std::error_code bec;
+        const stdfs::path bp(options.baseline_path);
+        const auto bstat = stdfs::status(bp, bec);
+        if (!bec && stdfs::is_directory(bstat))
+        {
+            base_dir_canon = canonical_norm(bp);
+            for (const auto& bf : fs::discover_sources(options.baseline_path))
+            {
+                base_files_canon.insert(canonical_norm(stdfs::path(bf.path)));
+            }
+        }
+        else if (!bec && stdfs::is_regular_file(bstat))
+        {
+            base_files_canon.insert(canonical_norm(bp));
+        }
+
+        std::vector<fs::DiscoveredFile> filtered;
+        filtered.reserve(discovered.size());
+        std::size_t excluded_nested = 0;
+        for (auto& df : discovered)
+        {
+            const std::string cpath = canonical_norm(stdfs::path(df.path));
+            const bool exact_hit = base_files_canon.count(cpath) > 0;
+            const bool inside_dir = !base_dir_canon.empty() &&
+                (cpath == base_dir_canon ||
+                 (cpath.size() > base_dir_canon.size() &&
+                  cpath.compare(0, base_dir_canon.size(), base_dir_canon) == 0 &&
+                  cpath[base_dir_canon.size()] == '/'));
+            if (exact_hit || inside_dir)
+            {
+                ++excluded_nested;
+                continue;
+            }
+            filtered.push_back(std::move(df));
+        }
+        if (excluded_nested > 0)
+        {
+            disc_warnings.push_back(
+                "excluded " + std::to_string(excluded_nested) +
+                " baseline file(s) nested inside submission root '" +
+                text::normalize_slashes(options.baseline_path) + "'");
+        }
+        discovered = std::move(filtered);
+    }
+
     const auto t_disc = Clock::now();
 
     ParseOptions po;

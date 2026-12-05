@@ -2,7 +2,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const express = require('express');
 const rateLimit = require('express-rate-limit');
-const { createConfig } = require('./config');
+const { createConfig, validateSecurityPosture } = require('./config');
 const { createSqliteStore } = require('./database/sqlite');
 const {
   createSecurityHeaders,
@@ -16,26 +16,41 @@ const { createResultsRouter } = require('./routes/results');
 const { createBenchmarkRouter } = require('./routes/benchmark');
 const { HttpError, SUPPORTED_EXTENSIONS } = require('./validation');
 
-function cleanupExpiredJobsOnDisk(store, config) {
-  if (!config.jobRetentionDays || config.jobRetentionDays <= 0) {
-    return 0;
-  }
-  const cutoff = new Date(Date.now() - config.jobRetentionDays * 86_400_000).toISOString();
-  const expired = store.purgeExpiredJobs(cutoff);
-  for (const row of expired) {
-    if (row.storage_dir && fs.existsSync(row.storage_dir)) {
-      try {
-        fs.rmSync(row.storage_dir, { recursive: true, force: true });
-      } catch (_) {
-        // Best-effort upload storage cleanup.
+function removeExpiredRowsDiskFirst(store, rows) {
+  const readyIds = [];
+  for (const row of rows) {
+    if (!row.storage_dir || !fs.existsSync(row.storage_dir)) {
+      readyIds.push(row.id);
+      continue;
+    }
+    try {
+      fs.rmSync(row.storage_dir, { recursive: true, force: true });
+      if (!fs.existsSync(row.storage_dir)) {
+        readyIds.push(row.id);
       }
+    } catch (_) {
+      // Leave DB row intact so storage removal can be retried on next sweep.
     }
   }
-  return expired.length;
+  return store.deleteJobsByIds(readyIds);
+}
+
+function cleanupExpiredJobsOnDisk(store, config) {
+  let removed = 0;
+  if (config.jobRetentionDays > 0) {
+    const cutoff = new Date(Date.now() - config.jobRetentionDays * 86_400_000).toISOString();
+    removed += removeExpiredRowsDiskFirst(store, store.listExpiredJobs(cutoff));
+  }
+  if (config.uploadedJobExpiryMinutes > 0) {
+    const uploadCutoff = new Date(Date.now() - config.uploadedJobExpiryMinutes * 60_000).toISOString();
+    removed += removeExpiredRowsDiskFirst(store, store.listExpiredUploadedJobs(uploadCutoff));
+  }
+  return removed;
 }
 
 function createApp(overrides = {}) {
   const config = createConfig(overrides);
+  validateSecurityPosture(config);
   fs.mkdirSync(config.uploadDir, { recursive: true });
   fs.mkdirSync(config.dataDir, { recursive: true });
 
@@ -43,7 +58,7 @@ function createApp(overrides = {}) {
   const recoveredCount = store.recoverStaleJobs();
   const engine = createEngineService(config, store);
 
-  // Clean up expired historical jobs on startup without disturbing pending/running jobs.
+  // Clean up expired historical & unstarted uploaded jobs on startup without disturbing queued/running jobs.
   cleanupExpiredJobsOnDisk(store, config);
 
   // Resume interrupted jobs that were already started (stage === 'queued') cleanly in FIFO order.
@@ -52,7 +67,7 @@ function createApp(overrides = {}) {
   }
 
   let retentionTimer = null;
-  if (config.jobRetentionDays > 0) {
+  if (config.jobRetentionDays > 0 || config.uploadedJobExpiryMinutes > 0) {
     retentionTimer = setInterval(() => {
       try {
         cleanupExpiredJobsOnDisk(store, config);
@@ -65,6 +80,7 @@ function createApp(overrides = {}) {
 
   const app = express();
   app.disable('x-powered-by');
+  app.set('trust proxy', config.trustProxy);
   app.use(createSecurityHeaders());
   app.use(createCorsMiddleware(config.corsOrigins));
   app.use(express.json({ limit: '512kb' }));
@@ -122,7 +138,7 @@ function createApp(overrides = {}) {
 
   app.use('/api/upload', mutationLimiter, createUploadRouter(config, store));
   app.use('/api/analysis', mutationLimiter, createAnalysisRouter(store, engine));
-  app.use('/api/results', createResultsRouter(store, engine));
+  app.use('/api/results', mutationLimiter, createResultsRouter(store, engine));
   app.use('/api/benchmark', mutationLimiter, createBenchmarkRouter(store, engine));
 
   app.use('/api', (_req, _res, next) => {
@@ -131,7 +147,11 @@ function createApp(overrides = {}) {
 
   if (config.staticDir && fs.existsSync(path.join(config.staticDir, 'index.html'))) {
     app.use(express.static(config.staticDir, { index: 'index.html' }));
-    app.get('*', (_req, res) => {
+    app.get('*', (req, res, next) => {
+      if (path.extname(req.path)) {
+        next(new HttpError(404, 'Requested resource not found', 'NOT_FOUND'));
+        return;
+      }
       res.sendFile(path.join(config.staticDir, 'index.html'));
     });
   }

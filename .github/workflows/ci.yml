@@ -69,7 +69,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        node-version: [ '20', '22' ]
+        node-version: [ '22', '24' ]
 
     steps:
       - uses: actions/checkout@v4
@@ -129,7 +129,7 @@ jobs:
           npm run build
 
   docker-build:
-    name: Docker Multi-Stage Build & Verification
+    name: Docker Multi-Stage Build & Smoke Test
     runs-on: ubuntu-latest
 
     steps:
@@ -137,3 +137,27 @@ jobs:
 
       - name: Build Docker image
         run: docker build -t echotrace:ci .
+
+      - name: Verify non-loopback failsafe rejects unauthenticated boot
+        run: |
+          if docker run --rm echotrace:ci; then
+            echo "Expected unauthenticated 0.0.0.0 container startup to fail"
+            exit 1
+          fi
+
+      - name: Run authenticated container smoke test
+        run: |
+          docker run -d --name echotrace-smoke -p 127.0.0.1:3001:3001 -e ECHOTRACE_API_KEY=ci-smoke-key echotrace:ci
+          for i in $(seq 1 20); do
+            if curl -fsS http://127.0.0.1:3001/api/health | grep -q '"available":true'; then
+              break
+            fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:3001/api/health | grep -q '"status":"ok"'
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3001/api/results)" = "401"
+          curl -fsS -H "X-API-Key: ci-smoke-key" http://127.0.0.1:3001/api/results | grep -q '"items":'
+
+      - name: Clean up smoke container
+        if: always()
+        run: docker rm -f echotrace-smoke || true

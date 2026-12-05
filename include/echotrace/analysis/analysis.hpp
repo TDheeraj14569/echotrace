@@ -103,7 +103,8 @@ struct AnalysisOptions
     std::size_t threads = 0;
 
     double threshold = 0.0; // percent [0, 100]
-    std::size_t top_n = 0;  // 0 == all
+    std::size_t top_n = 0;  // 0 == all (bounded by max_kept_matches safety limit)
+    std::size_t max_kept_matches = 5000; // memory bound when top_n == 0 (0 = unlimited)
 
     ComparisonMode mode = ComparisonMode::Indexed;
     SimilarityMode similarity_mode = SimilarityMode::Hybrid;

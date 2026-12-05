@@ -8,7 +8,7 @@ Thank you for contributing to EchoTrace. This guide documents local build workfl
 
 ### Requirements
 - **C++:** CMake `>= 3.21`, Ninja (or Visual Studio 2022 / Make), and GCC `>= 13` / Clang `>= 16` / MSVC supporting C++20.
-- **Node.js:** Node `>= 20` and `npm`.
+- **Node.js:** Node `>= 22` (tested on Node `22` and `24`) and `npm`.
 
 All C/C++ dependencies live under `third_party/` (see `third_party/MANIFEST.json`), so CMake builds run completely offline once cloned.
 
@@ -44,7 +44,7 @@ cd ../frontend && npm ci && npm run typecheck && npm test && npm run build
 
 ## 2. Engineering & Verification Standards
 
-- **C++ Warning & Sanitizers:** All C++ code compiles warning-free under `-Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wsign-conversion -Wnon-virtual-dtor -Wold-style-cast -Wcast-align` (or `/W4 /permissive-` on MSVC). Linux CI additionally validates the `sanitizer` preset with Clang (`CC=clang CXX=clang++`, `-fsanitize=address,undefined`), tests Node `20` and `22` against the Release binary, and verifies the multi-stage Docker build.
+- **C++ Warning & Sanitizers:** All C++ code compiles warning-free under `-Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wsign-conversion -Wnon-virtual-dtor -Wold-style-cast -Wcast-align` (or `/W4 /permissive-` on MSVC). Linux CI additionally validates the `sanitizer` preset with Clang (`CC=clang CXX=clang++`, `-fsanitize=address,undefined`), tests Node `22` and `24` against the Release binary, and verifies the multi-stage Docker build + authenticated runtime smoke test alongside Windows MSVC Debug/Release CI (note macOS presets support local builds without a hosted macOS CI runner).
 - **Deterministic Outputs:** Scoring, region reconstruction, clustering, and seeded benchmarks must remain deterministic under fixed seeds (`Threads::Threads` multi-threaded runs must produce identical similarity scores and canonical match ordering compared to 1-thread runs).
 - **No Unwired Logic:** Every new CLI flag, parser capability, or backend endpoint requires end-to-end tests exercising the real integrated pipeline (`tests/evaluation/test_independent_eval.cpp` provides independent ground-truth validation separate from synthetic benchmarks).
 

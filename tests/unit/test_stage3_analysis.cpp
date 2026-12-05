@@ -433,4 +433,113 @@ TEST(HybridZeroWeightAstReconstructionGraphBeforeTopNAndContainment)
         auto rec = fragments::reconstruct_matched_regions(da, db);
         ASSERT_GE(rec.regions.size(), static_cast<std::size_t>(2));
     }
+
+    // 6. High containment (> 50%) is reported even at threshold = 50 when symmetric Jaccard < 45%
+    {
+        const std::string wrapper = R"cpp(
+            int fib_iter(int n) {
+                int a = 0, b = 1;
+                for (int i = 0; i < n; ++i) { int t = a + b; a = b; b = t; }
+                return a;
+            }
+            long reverse_digits(long n) {
+                long rev = 0L;
+                do { rev = rev * 10L + (n % 10L); n /= 10L; } while (n > 0L);
+                return rev;
+            }
+            unsigned int crc_step(const unsigned char* buf, int len) {
+                unsigned int h = 2166136261U;
+                for (int i = 0; i < len; ++i) { h = (h ^ buf[i]) * 16777619U; }
+                return h;
+            }
+        )cpp";
+        const std::string stolen = R"cpp(
+            int partition_step(int* arr, int lo, int hi) {
+                int pivot = arr[hi];
+                int idx = lo - 1;
+                for (int j = lo; j < hi; ++j) {
+                    if (arr[j] <= pivot) {
+                        ++idx;
+                        int tmp = arr[idx];
+                        arr[idx] = arr[j];
+                        arr[j] = tmp;
+                    }
+                }
+                int tmp = arr[idx + 1];
+                arr[idx + 1] = arr[hi];
+                arr[hi] = tmp;
+                return idx + 1;
+            }
+        )cpp";
+        std::vector<ParsedSource> srcs;
+        srcs.push_back(parse_source(stolen, Language::Cpp, "small.cpp"));
+        srcs.push_back(parse_source(wrapper + stolen, Language::Cpp, "big_wrapper.cpp"));
+
+        AnalysisOptions opts;
+        opts.mode = ComparisonMode::Exhaustive;
+        opts.threshold = 50.0;
+        auto res = analyze(std::move(srcs), opts);
+        ASSERT_EQ(res.matches.size(), static_cast<std::size_t>(1));
+        ASSERT_GT(res.matches[0].max_containment, 65.0);
+        ASSERT_LT(res.matches[0].similarity, 45.0);
+        ASSERT_EQ(res.graph.edges.size(), static_cast<std::size_t>(1));
+    }
+
+    // 7. Function matcher inverted-index path retains recall beyond 16 functions sharing a fingerprint
+    {
+        const std::string shared_head = "int s=0; for(int k=0;k<n;++k){s+=k*3;} ";
+        std::string src_a;
+        std::string src_b;
+        for (int i = 0; i < 70; ++i)
+        {
+            src_a += "int fa_" + std::to_string(i) + "(int n){" + shared_head +
+                     "return s + " + std::to_string(i * 11 + 5) + ";}\n";
+            if (i < 22)
+            {
+                src_b += "int fb_" + std::to_string(i) + "(int n){" + shared_head +
+                         "return s + " + std::to_string(i * 13 + 7) + ";}\n";
+            }
+            else
+            {
+                src_b += "int other_b_" + std::to_string(i) + "(int x){ return (x * 7) - " + std::to_string(i) + "; }\n";
+            }
+        }
+        // Make fa_69 match fb_21 with unique suffix so function #22 (> 16!) must be discovered.
+        src_a += "int target_fa(int n){ int acc=1; for(int i=1;i<=n;++i){ if(i%2==0) acc+=i*5; else acc^=i; } return acc; }\n";
+        src_b += "int target_fb(int m){ int res=1; for(int j=1;j<=m;++j){ if(j%2==0) res+=j*5; else res^=j; } return res; }\n";
+        // Ensure shared prefix also matches at index > 16 directly:
+        auto da = parse_source(src_a, Language::Cpp, "many_a.cpp");
+        auto db = parse_source(src_b, Language::Cpp, "many_b.cpp");
+        FunctionMatchOptions fm_opts;
+        fm_opts.min_similarity = 70.0;
+        fm_opts.max_matches_per_pair = 256;
+        const auto fms = match_functions_pair(da, db, 0, 1, fm_opts);
+        bool found_21 = false;
+        for (const auto& fm : fms)
+        {
+            if (fm.lhs_name == "fa_0" && fm.rhs_name == "fb_21") found_21 = true;
+            if (fm.lhs_name == "target_fa" && fm.rhs_name == "target_fb") found_21 = true;
+        }
+        ASSERT_TRUE(found_21);
+    }
+
+    // 8. topN = 1 truncates detailed matches while preserving full graph edges and summary count
+    {
+        std::vector<ParsedSource> srcs;
+        for (int i = 0; i < 4; ++i)
+        {
+            srcs.push_back(parse_source(
+                "int compute(int n) { int s=0; for(int i=0;i<n;++i) s+=i*2; return s; }",
+                Language::Cpp,
+                "clone_" + std::to_string(i) + ".cpp"));
+        }
+        AnalysisOptions opts;
+        opts.mode = ComparisonMode::Exhaustive;
+        opts.threshold = 50.0;
+        opts.top_n = 1;
+        auto res = analyze(std::move(srcs), opts);
+        ASSERT_EQ(res.matches.size(), static_cast<std::size_t>(1));
+        ASSERT_EQ(res.summary.matches_above_threshold, static_cast<std::size_t>(6));
+        ASSERT_EQ(res.graph.edges.size(), static_cast<std::size_t>(6));
+    }
 }

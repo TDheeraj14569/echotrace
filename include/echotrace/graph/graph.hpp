@@ -26,6 +26,7 @@ struct EdgeInput
     double coverage_b = 0.0;
     CloneType clone_type = CloneType::None;
     EvidenceStatus evidence_status = EvidenceStatus::InsufficientEvidence;
+    double max_containment = 0.0;
 };
 
 struct GraphNode
@@ -64,6 +65,7 @@ struct GraphEdge
     std::size_t region_count = 0;
     double coverage_a = 0.0;
     double coverage_b = 0.0;
+    double max_containment = 0.0;
     CloneType clone_type = CloneType::None;
 };
 

@@ -523,11 +523,16 @@ test('History pagination/status validation, restart queued recovery, rate limiti
     assert.equal(resumed.status, 'completed');
     await instance.close();
 
-    // Dedicated rate-limit check on mutation routes (/api/upload), while GET /status stays unthrottled
+    // Dedicated rate-limit check on mutation routes (/api/upload + DELETE /api/results), while GET /status stays unthrottled
+    const staticDir = path.join(dirs.base, 'static');
+    fs.mkdirSync(path.join(staticDir, 'assets'), { recursive: true });
+    fs.writeFileSync(path.join(staticDir, 'index.html'), '<!doctype html><html><body>EchoTrace SPA</body></html>');
+
     const limitedApp = createApp({
       dataDir: dirs.dataDir,
       uploadDir: dirs.uploadDir,
       dbPath: dirs.dbPath,
+      staticDir,
       rateLimitMax: 2,
     });
     try {
@@ -543,9 +548,99 @@ test('History pagination/status validation, restart queued recovery, rate limiti
         const pollRes = await request(limitedApp.app).get(`/api/analysis/${up1.body.jobId}/status`);
         assert.equal(pollRes.status, 200);
       }
+
+      // SPA fallback returns 404 for unknown asset files with extensions, 200 index.html for route paths
+      const spaRoute = await request(limitedApp.app).get('/history');
+      assert.equal(spaRoute.status, 200);
+      assert.match(spaRoute.text, /EchoTrace SPA/);
+      const missingAsset = await request(limitedApp.app).get('/assets/missing.js');
+      assert.equal(missingAsset.status, 404);
     } finally {
       await limitedApp.close();
     }
+  } finally {
+    await instance.close();
+    fs.rmSync(dirs.base, { recursive: true, force: true });
+  }
+});
+
+test('On-demand /compare works for topN-omitted pairs and upload security guards enforce limits', async () => {
+  const dirs = makeTempDirs();
+  const instance = createApp({
+    dataDir: dirs.dataDir,
+    uploadDir: dirs.uploadDir,
+    dbPath: dirs.dbPath,
+    maxTotalUploadBytes: 256,
+    rateLimitMax: 50,
+  });
+
+  try {
+    // 1. Upload rejects __proto__ metadata field cleanly
+    const protoRes = await request(instance.app)
+      .post('/api/upload')
+      .field('__proto__', 'polluted')
+      .attach('files', Buffer.from('int x() { return 1; }'), 'x.cpp');
+    assert.equal(protoRes.status, 400);
+    assert.equal(protoRes.body.code, 'INVALID_METADATA');
+
+    // 2. Real upload -> start with topN = 1 across 3 similar files -> inspect topN-omitted pair via /compare
+    const appFull = createApp({
+      dataDir: path.join(dirs.base, 'data2'),
+      uploadDir: path.join(dirs.base, 'up2'),
+      dbPath: path.join(dirs.base, 'data2', 'db.sqlite'),
+      rateLimitMax: 50,
+    });
+    try {
+      const codeA = 'int compute_a(int n) { int s = 0; for (int i = 0; i < n; ++i) { s += i * 2 + 1; } return s; }\n';
+      const codeB = 'int compute_b(int m) { int acc = 0; for (int k = 0; k < m; ++k) { acc += k * 2 + 1; } return acc; }\n';
+      const codeC = 'int compute_c(int len) { int tot = 0; for (int j = 0; j < len; ++j) { tot += j * 2 + 1; } return tot; }\n';
+
+      const up = await request(appFull.app)
+        .post('/api/upload')
+        .field('name', 'TopN On-Demand Test')
+        .attach('files', Buffer.from(codeA), 'a.cpp')
+        .attach('files', Buffer.from(codeB), 'b.cpp')
+        .attach('files', Buffer.from(codeC), 'c.cpp');
+      assert.equal(up.status, 201);
+      const jobId = up.body.jobId;
+
+      const started = await request(appFull.app)
+        .post(`/api/analysis/${jobId}/start`)
+        .send({ topN: 1, threshold: 50, k: 3, window: 2 });
+      assert.equal(started.status, 202);
+      const term = await waitForTerminal(appFull.app, jobId);
+      assert.equal(term.status, 'completed');
+
+      const resBody = (await request(appFull.app).get(`/api/results/${jobId}`)).body;
+      assert.equal(resBody.matches.length, 1);
+      assert.equal(resBody.graph.edges.length, 3);
+
+      const fileIds = resBody.files.map((f) => f.fileId);
+      const matchedSet = new Set([`${resBody.matches[0].lhsFileId}:${resBody.matches[0].rhsFileId}`, `${resBody.matches[0].rhsFileId}:${resBody.matches[0].lhsFileId}`]);
+      const omittedPair = [
+        [fileIds[0], fileIds[1]],
+        [fileIds[0], fileIds[2]],
+        [fileIds[1], fileIds[2]],
+      ].find(([a, b]) => !matchedSet.has(`${a}:${b}`));
+      assert.ok(omittedPair, 'Expected at least one pair to be omitted by topN = 1');
+
+      const cmpRes = await request(appFull.app)
+        .get(`/api/results/${jobId}/compare?lhsFileId=${omittedPair[0]}&rhsFileId=${omittedPair[1]}`);
+      assert.equal(cmpRes.status, 200);
+      assert.ok(cmpRes.body.match, 'On-demand compare should return full match details');
+      assert.ok(cmpRes.body.match.similarity > 80);
+      assert.equal(cmpRes.body.match.lhsFileId, omittedPair[0]);
+      assert.equal(cmpRes.body.match.rhsFileId, omittedPair[1]);
+      assert.ok(Array.isArray(cmpRes.body.functionMatches));
+    } finally {
+      await appFull.close();
+    }
+
+    // 3. Non-loopback host rejected without API key
+    assert.throws(
+      () => createApp({ host: '0.0.0.0', dataDir: dirs.dataDir, uploadDir: dirs.uploadDir, dbPath: dirs.dbPath }),
+      /Refusing to bind unauthenticated/
+    );
   } finally {
     await instance.close();
     fs.rmSync(dirs.base, { recursive: true, force: true });

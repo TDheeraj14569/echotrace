@@ -8,6 +8,7 @@ import {
 import { useEffect, useMemo, useState } from 'react';
 import {
   cancelAnalysis,
+  compareResultPair,
   deleteResult,
   downloadExportReport,
   getAnalysisStatus,
@@ -19,6 +20,7 @@ import { SourceCompare } from '../components/SourceCompare';
 import type {
   AnalysisResultPayload,
   ExportFormat,
+  FunctionMatch,
   JobStatusResponse,
   MatchPair,
 } from '../types/api';
@@ -45,6 +47,9 @@ export function ResultsPage({ jobId, theme = 'dark', onOpenHistory, onDeleted }:
   const [error, setError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<ResultTab>('pairs');
   const [selectedMatch, setSelectedMatch] = useState<MatchPair | null>(null);
+  const [extraFunctionMatches, setExtraFunctionMatches] = useState<FunctionMatch[]>([]);
+  const [pairLoadError, setPairLoadError] = useState<string | null>(null);
+  const [comparingPair, setComparingPair] = useState(false);
 
   const [pairSearch, setPairSearch] = useState('');
   const [langFilter, setLangFilter] = useState('all');
@@ -58,6 +63,8 @@ export function ResultsPage({ jobId, theme = 'dark', onOpenHistory, onDeleted }:
     const controller = new AbortController();
 
     setSelectedMatch(null);
+    setExtraFunctionMatches([]);
+    setPairLoadError(null);
     setResult(null);
     setStatusData(null);
     setError(null);
@@ -132,6 +139,37 @@ export function ResultsPage({ jobId, theme = 'dark', onOpenHistory, onDeleted }:
       setError(err instanceof Error ? err.message : `Failed to export ${fmt}`);
     } finally {
       setExporting(null);
+    }
+  };
+
+  const handleSelectEdgePair = async (lhsFileId: string, rhsFileId: string) => {
+    if (!result) return;
+    const existing = result.matches.find(
+      (m) =>
+        (m.lhsFileId === lhsFileId && m.rhsFileId === rhsFileId) ||
+        (m.lhsFileId === rhsFileId && m.rhsFileId === lhsFileId)
+    );
+    if (existing) {
+      setPairLoadError(null);
+      setExtraFunctionMatches([]);
+      setSelectedMatch(existing);
+      return;
+    }
+
+    setPairLoadError(null);
+    setComparingPair(true);
+    try {
+      const res = await compareResultPair(jobId, lhsFileId, rhsFileId);
+      if (!res.match) {
+        setPairLoadError('Pair comparison returned no overlapping segments.');
+        return;
+      }
+      setExtraFunctionMatches(res.functionMatches || []);
+      setSelectedMatch(res.match);
+    } catch (err) {
+      setPairLoadError(err instanceof Error ? err.message : 'Failed to load pair comparison');
+    } finally {
+      setComparingPair(false);
     }
   };
 
@@ -233,8 +271,13 @@ export function ResultsPage({ jobId, theme = 'dark', onOpenHistory, onDeleted }:
         jobId={jobId}
         match={selectedMatch}
         files={result.files}
-        functionMatches={result.functionMatches}
-        onBack={() => setSelectedMatch(null)}
+        functionMatches={
+          extraFunctionMatches.length > 0 ? extraFunctionMatches : result.functionMatches
+        }
+        onBack={() => {
+          setSelectedMatch(null);
+          setExtraFunctionMatches([]);
+        }}
       />
     );
   }
@@ -540,12 +583,26 @@ export function ResultsPage({ jobId, theme = 'dark', onOpenHistory, onDeleted }:
         </div>
       )}
 
+      {pairLoadError && (
+        <div className="alert alert-error" role="alert">
+          {pairLoadError}
+        </div>
+      )}
+      {comparingPair && (
+        <div className="alert" role="status">
+          Computing on-demand side-by-side comparison...
+        </div>
+      )}
+
       {activeTab === 'matrix' && (
         <SimilarityMatrix
           files={result.files}
           matches={result.matches}
+          graphEdges={result.graph.edges}
           onSelectMatch={setSelectedMatch}
+          onSelectEdgePair={handleSelectEdgePair}
           threshold={result.job.config.threshold}
+          topN={result.job.config.topN}
           mode={result.job.config.mode}
           prunedPairs={s.pruned_pairs}
         />
@@ -556,6 +613,7 @@ export function ResultsPage({ jobId, theme = 'dark', onOpenHistory, onDeleted }:
           graph={result.graph}
           matches={result.matches}
           onSelectMatch={setSelectedMatch}
+          onSelectEdgePair={handleSelectEdgePair}
           theme={theme}
         />
       )}

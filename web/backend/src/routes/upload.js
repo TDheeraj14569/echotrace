@@ -66,19 +66,29 @@ function streamMultipartToDisk(req, config, jobStorageDir) {
       return;
     }
 
-    const fields = {};
+    const fields = Object.create(null);
     const uploadedSubmissions = [];
     const uploadedBaseline = [];
     const writePromises = [];
     const streamClosePromises = [];
     const activeStreams = new Set();
+    const activeFileStreams = new Set();
     let totalBytes = 0;
+    let rawBytes = 0;
     let settled = false;
 
     const fail = (err) => {
       if (settled) return;
       settled = true;
       req.unpipe(bb);
+      for (const fsStream of activeFileStreams) {
+        try {
+          fsStream.resume();
+        } catch (_) {
+          // Ignore resume failure.
+        }
+      }
+      activeFileStreams.clear();
       for (const ws of activeStreams) {
         try {
           ws.destroy();
@@ -95,6 +105,10 @@ function streamMultipartToDisk(req, config, jobStorageDir) {
       if (settled) return;
       if (info?.valueTruncated) {
         fail(new HttpError(400, `Form field '${name}' exceeds maximum metadata size`, 'INVALID_METADATA'));
+        return;
+      }
+      if (name === '__proto__' || name === 'constructor' || name === 'prototype') {
+        fail(new HttpError(400, `Forbidden form field name '${name}'`, 'INVALID_METADATA'));
         return;
       }
       fields[name] = val;
@@ -140,6 +154,7 @@ function streamMultipartToDisk(req, config, jobStorageDir) {
       const hasher = crypto.createHash('sha256');
       const ws = fs.createWriteStream(diskPath, { flags: 'wx' });
       activeStreams.add(ws);
+      activeFileStreams.add(fileStream);
       streamClosePromises.push(new Promise((resClose) => ws.once('close', resClose)));
       let fileBytes = 0;
 
@@ -161,15 +176,25 @@ function streamMultipartToDisk(req, config, jobStorageDir) {
       const wp = new Promise((resWrite, rejWrite) => {
         ws.on('finish', () => {
           activeStreams.delete(ws);
+          activeFileStreams.delete(fileStream);
           entry.sizeBytes = fileBytes;
           entry.sha256 = hasher.digest('hex');
           resWrite();
         });
         ws.on('error', (err) => {
           activeStreams.delete(ws);
-          rejWrite(err);
+          activeFileStreams.delete(fileStream);
+          try {
+            fileStream.resume();
+          } catch (_) {
+            // Ignore resume errors on abort.
+          }
+          const wrapped = new HttpError(500, `Failed writing uploaded source stream: ${err.message}`, 'UPLOAD_IO_ERROR');
+          rejWrite(wrapped);
+          fail(wrapped);
         });
       });
+      wp.catch(() => {});
       writePromises.push(wp);
 
       fileStream.on('data', (chunk) => {
@@ -191,11 +216,14 @@ function streamMultipartToDisk(req, config, jobStorageDir) {
         hasher.update(chunk);
         if (!ws.write(chunk)) {
           fileStream.pause();
-          ws.once('drain', () => fileStream.resume());
+          ws.once('drain', () => {
+            if (!settled) fileStream.resume();
+          });
         }
       });
 
       fileStream.on('limit', () => {
+        activeFileStreams.delete(fileStream);
         ws.destroy();
         fail(
           new HttpError(
@@ -207,11 +235,13 @@ function streamMultipartToDisk(req, config, jobStorageDir) {
       });
 
       fileStream.on('error', (err) => {
+        activeFileStreams.delete(fileStream);
         ws.destroy();
         fail(new HttpError(400, `Upload stream error: ${err.message}`, 'UPLOAD_ERROR'));
       });
 
       fileStream.on('end', () => {
+        activeFileStreams.delete(fileStream);
         if (!settled) {
           ws.end();
         }
@@ -230,12 +260,28 @@ function streamMultipartToDisk(req, config, jobStorageDir) {
         settled = true;
         resolve({ fields, submissions: uploadedSubmissions, baseline: uploadedBaseline });
       } catch (err) {
-        fail(new HttpError(500, 'Failed writing uploaded source stream', 'UPLOAD_IO_ERROR'));
+        fail(err instanceof HttpError ? err : new HttpError(500, 'Failed writing uploaded source stream', 'UPLOAD_IO_ERROR'));
       }
     });
 
-    req.on('aborted', () => {
-      fail(new HttpError(499, 'Upload request aborted by client', 'CLIENT_ABORTED'));
+    req.on('data', (chunk) => {
+      if (settled) return;
+      rawBytes += chunk.length;
+      if (rawBytes > multipartBudget) {
+        fail(
+          new HttpError(
+            413,
+            `Total multipart request exceeds limit (${multipartBudget} bytes)`,
+            'PAYLOAD_TOO_LARGE'
+          )
+        );
+      }
+    });
+
+    req.on('close', () => {
+      if (!req.complete && !settled) {
+        fail(new HttpError(499, 'Upload request aborted by client', 'CLIENT_ABORTED'));
+      }
     });
 
     req.pipe(bb);

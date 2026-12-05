@@ -146,6 +146,9 @@ std::vector<FunctionMatch> match_functions_pair(const ParsedSource& a,
         const bool use_ast = (opts.similarity_mode != SimilarityMode::Token);
         std::unordered_map<std::uint64_t, std::vector<std::size_t>> b_postings;
         b_postings.reserve(nb * 4);
+        // Retain all postings for normal multi-function files (<= 1000 functions) and bound extreme
+        // synthetic/generated files to prevent quadratic candidate fanout.
+        const std::size_t posting_cap = (nb <= 1000) ? nb : 256;
         for (std::size_t fj = 0; fj < nb; ++fj)
         {
             const auto& fb = b.functions[fj];
@@ -155,7 +158,7 @@ std::vector<FunctionMatch> match_functions_pair(const ParsedSource& a,
                 for (const auto h : fb.token_fingerprints)
                 {
                     auto& list = b_postings[h];
-                    if (list.size() < 16) list.push_back(fj);
+                    if (list.size() < posting_cap) list.push_back(fj);
                 }
             }
             if (use_ast)
@@ -163,7 +166,7 @@ std::vector<FunctionMatch> match_functions_pair(const ParsedSource& a,
                 for (const auto h : fb.ast_fingerprints)
                 {
                     auto& list = b_postings[h];
-                    if (list.size() < 16) list.push_back(fj);
+                    if (list.size() < posting_cap) list.push_back(fj);
                 }
             }
         }
@@ -199,12 +202,12 @@ std::vector<FunctionMatch> match_functions_pair(const ParsedSource& a,
             for (const std::size_t fj : cands)
             {
                 score_pair(fi, fj);
-                if (opts.max_matches_per_pair > 0 && out.size() >= opts.max_matches_per_pair * 4)
+                if (opts.max_matches_per_pair > 0 && out.size() >= opts.max_matches_per_pair * 16)
                 {
                     break;
                 }
             }
-            if (opts.max_matches_per_pair > 0 && out.size() >= opts.max_matches_per_pair * 4)
+            if (opts.max_matches_per_pair > 0 && out.size() >= opts.max_matches_per_pair * 16)
             {
                 break;
             }

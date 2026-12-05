@@ -192,6 +192,7 @@ export interface GraphEdge {
   region_count: number;
   coverage_a: number;
   coverage_b: number;
+  max_containment?: number;
   clone_type: string;
 }
 

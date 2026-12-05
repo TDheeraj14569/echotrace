@@ -31,7 +31,9 @@ function createSecurityHeaders() {
 function isSameOriginRequest(req, origin) {
   try {
     const originHost = new URL(origin).host.toLowerCase();
-    const rawHost = String(req.get('x-forwarded-host') || req.get('host') || '').split(',')[0].trim().toLowerCase();
+    const trustProxy = Boolean(req.app && req.app.get('trust proxy'));
+    const forwardedHost = trustProxy ? req.get('x-forwarded-host') : '';
+    const rawHost = String(forwardedHost || req.get('host') || '').split(',')[0].trim().toLowerCase();
     return Boolean(originHost && rawHost && originHost === rawHost);
   } catch {
     return false;

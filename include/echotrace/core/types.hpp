@@ -48,6 +48,9 @@ public:
 
     std::size_t size() const noexcept { return entries_.size(); }
 
+    /// Release the lookup hash index once parsing finishes to free per-document memory.
+    void freeze() { std::unordered_map<std::string, std::uint32_t>{}.swap(index_); }
+
 private:
     std::vector<std::string> entries_;
     std::unordered_map<std::string, std::uint32_t> index_;

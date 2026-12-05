@@ -15,43 +15,41 @@ This document details EchoTrace's threat model, attack-surface mitigations acros
 
 ## 2. File Upload & Path Traversal Defenses
 
-- **Streaming Disk Staging & Live Aggregate Caps (`web/backend/src/routes/upload.js`):** `POST /api/upload` uses `busboy` to stream multipart fields and files directly to disk while enforcing per-file (`ECHOTRACE_MAX_FILE_BYTES`, `2 MiB`), aggregate request (`ECHOTRACE_MAX_TOTAL_BYTES`, `25 MiB`), max submission file count (`ECHOTRACE_MAX_FILES`, `500`), and max baseline count (`ECHOTRACE_MAX_BASELINE_FILES`, `50`) limits chunk-by-chunk as data arrives (with an upfront `Content-Length` check). On failure, open file streams finish closing before cleaning temporary directories.
-- **Extension Allowlist & Filename Sanitization (`web/backend/src/validation.js`):**
-  - Only supported source extensions (`.c`, `.h`, `.cpp`, `.cc`, `.cxx`, `.hpp`, `.hh`, `.hxx`, `.py`, `.pyw`, `.java`, `.js`, `.jsx`, `.ts`, `.tsx`) are accepted.
-  - Relative paths are sanitized: `..` traversal segments, NUL bytes (`\0`), and control/reserved characters return HTTP `400`; Windows drive prefixes and leading slashes are stripped safely.
-- **Collision-Safe Storage & Symlink Containment (`src/routes/results.js`):**
-  - Uploaded files are stored exclusively under randomly generated `<fileId><ext>` names (e.g., `f_<24 hex>.cpp`), never user-controlled disk filenames.
-  - Duplicate logical display names within the same job are automatically disambiguated (`solution (2).cpp`) while preserving identical file bytes and SHA-256 checksums.
-  - `GET /api/results/:id/files/:fileId` enforces strict UUID validation on `:id`, strict alphanumeric validation on `:fileId`, parameterized SQLite lookup, and canonical `fs.realpathSync` containment (`isPathInside`) before reading from disk.
-- **Symlink Cycle & File-Size Guards (`src/utilities/fs_traversal.cpp`, `src/analysis/analysis.cpp`):** CLI directory traversal distinguishes cyclic vs. duplicate symlink targets, handles unreadable subdirectories non-fatally, and skips oversized inputs via `--max-file-bytes` (`16 MiB` default).
+- **Ingestion & Traversal Confines (`web/backend/src/routes/upload.js`, `web/backend/src/routes/results.js`):**
+  - `POST /api/upload` uses `busboy` with a null-prototype field map (`Object.create(null)`, rejecting `__proto__`/`constructor`/`prototype` keys), `req.on('close')` abort detection, live raw wire-byte + file-byte bounds (`ECHOTRACE_MAX_TOTAL_BYTES`), per-file limits (`ECHOTRACE_MAX_FILE_BYTES`), and error-handled backpressure streams.
+  - Uploaded files are stored exclusively under randomly generated `<fileId><ext>` names (`f_<24 hex>.<ext>`), never user-controlled disk filenames, and duplicate display paths are disambiguated while preserving SHA-256 digests.
+  - `GET /api/results/:id/files/:fileId` and `GET /api/results/:id/compare` enforce strict UUID validation on `:id`, strict alphanumeric validation on file IDs, parameterized SQLite lookup, and canonical `fs.realpathSync` containment (`isPathInside`) before reading or comparing files on disk.
+- **Symlink Cycle & File-Size Guards (`src/utilities/fs_traversal.cpp`, `src/analysis/baseline.cpp`, `src/analysis/analysis.cpp`):** CLI directory and baseline traversal distinguishes cyclic vs. duplicate symlink targets, reports unreadable directories or skipped files as warnings, and skips oversized inputs via `--max-file-bytes` (`16 MiB` default).
 
 ---
 
-## 3. Web & Report Security
+## 3. Web & Network Security
 
-- **HTTP Security Headers & Rate Limiting (`web/backend/src/middleware/security.js`, `src/app.js`):** Configures `helmet` with restrictive CSP (`default-src 'self'`, `script-src 'self'`, `object-src 'none'`, `frame-ancestors 'none'`), `X-Content-Type-Options: nosniff`, removes `X-Powered-By`, and protects `/api/upload`, `/api/analysis`, and `/api/benchmark` with `express-rate-limit` (`ECHOTRACE_RATE_LIMIT_WINDOW_MS`, `ECHOTRACE_RATE_LIMIT_MAX`).
+- **Loopback Default & Fail-Closed Binding (`web/backend/src/config.js`, `web/backend/src/app.js`):** By default (`HOST=127.0.0.1`), EchoTrace binds only to loopback. Binding to a non-loopback address (`0.0.0.0`, LAN IP, or container bind) refuses startup unless `ECHOTRACE_API_KEY` is configured or `ECHOTRACE_ALLOW_UNAUTHENTICATED_BIND=true` is explicitly provided for trusted private networks.
+- **HTTP Security Headers, Proxy Handling & Rate Limiting (`web/backend/src/middleware/security.js`, `web/backend/src/app.js`):** Configures `helmet` with restrictive CSP (`default-src 'self'`, `script-src 'self'`, `object-src 'none'`, `frame-ancestors 'none'`), `X-Content-Type-Options: nosniff`, disables `X-Powered-By`, gates `X-Forwarded-Host` same-origin checks behind explicit `ECHOTRACE_TRUST_PROXY`, returns HTTP `404` for unknown static asset paths, and applies `express-rate-limit` to mutating routes across `/api/upload`, `/api/analysis`, `/api/results` (`DELETE`), and `/api/benchmark`.
 - **XSS-Safe HTML & Formula-Safe CSV Exports:**
-  - The C++ HTML generator (`src/reporting/reporting.cpp`) and Node export renderer (`renderReportFromJson`) escape every filename, warning, explanation, and fragment (`text::html_escape`) and prefix formula-leading CSV cells (`=`, `+`, `-`, `@`, `\t`, `\r`) with `'`.
+  - The C++ HTML generator (`src/reporting/reporting.cpp`) and Node export renderer (`web/backend/src/services/engine.js`) escape every filename, warning, explanation, and fragment (`text::html_escape`) and prefix formula-leading CSV cells (`=`, `+`, `-`, `@`, `\t`, `\r`) with `'`.
   - `GET /api/results/:id/export?format=html` also sets `Content-Disposition: attachment` and `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline';` as defense in depth.
-- **CORS Allowlist & Sanitized Operational Responses:** Configured via `CORS_ORIGIN`, rejecting unauthorized cross-origin browser requests with HTTP `403`. `/api/health` exposes only the basename of the `echotrace` binary, and HTTP `500` responses withhold raw stack traces or host paths.
-- **Optional API Key Authentication (`ECHOTRACE_API_KEY`):** When configured, all `/api/*` endpoints except `GET /api/health` require a matching `X-API-Key` or `Authorization: Bearer` token validated via constant-time `crypto.timingSafeEqual`.
+- **CORS Allowlist & Sanitized Operational Responses:** Configured via `CORS_ORIGIN`, rejecting unauthorized cross-origin browser requests with HTTP `403`. `/api/health` caches engine binary verification (15 s positive TTL), exposes only the basename of the `echotrace` binary, and HTTP `500` responses withhold raw stack traces or host paths.
+- **Single-Tenant API Key Authentication (`ECHOTRACE_API_KEY`):** When configured, all `/api/*` endpoints except `GET /api/health` require a matching `X-API-Key` or `Authorization: Bearer` token validated via constant-time `crypto.timingSafeEqual`. Keys authorize a single administrative/instructor tenant (there is no multi-user role isolation between holders of the same key).
 
 ---
 
-## 4. Database, Validation, & Lifecycle Retention
+## 4. Database, Queue Bounds & Lifecycle Retention
 
 - **Parameterized SQLite Queries:** Every SQL operation in `web/backend/src/database/sqlite.js` uses `better-sqlite3` prepared statements inside explicit transactions with `PRAGMA foreign_keys = ON`.
-- **Corruption & Crash Recovery:** On startup, `createSqliteStore` executes `PRAGMA quick_check` (refusing to wipe corrupted DBs), recovers interrupted `running` jobs, re-enqueues interrupted `queued` jobs, and runs periodic cleanup for expired jobs (`ECHOTRACE_JOB_RETENTION_DAYS`).
-- **Numeric & Parameter Validation:** Both the C++ CLI (`src/cli/main.cpp`), backend startup configuration (`config.js`), and route validation (`validation.js`) strictly reject invalid environment overrides, `NaN`/`Infinity`, negative thresholds, trailing junk on numeric flags, and invalid query filters (`400 INVALID_QUERY`).
+- **Queue Bounds, Shutdown & Recovery:** Analysis (`ECHOTRACE_MAX_QUEUED_JOBS`, default `100`) and benchmark (`ECHOTRACE_MAX_QUEUED_BENCHMARKS`, default `5`) queues reject overflow cleanly with HTTP `503 QUEUE_FULL`. Graceful `shutdown()` marks running jobs cancelled, rejects queued benchmark callers cleanly, terminates active analysis, benchmark, and on-demand `/compare` subprocesses (`SIGTERM -> SIGKILL`), and awaits child exit before closing SQLite. On startup, `createSqliteStore` executes `PRAGMA quick_check` (refusing to wipe corrupted DBs), marks interrupted `running` jobs failed, and resumes interrupted `queued` jobs.
+- **Two-Phase Retention & Unstarted Upload Expiry:** Periodic cleanup removes expired job directories on disk before deleting SQLite records for completed/failed/cancelled jobs (`ECHOTRACE_RETENTION_DAYS`, default `30`) and abandoned unstarted uploads (`status = 'pending' AND stage = 'uploaded'`, `ECHOTRACE_UPLOAD_EXPIRY_MINUTES`, default `60`) without disturbing queued work.
 
 ---
 
-## 5. Threat Model & Production Checklist
+## 5. Threat Model, Checklist & Reporting
 
 - **Assumed Scope:** User submissions are analyzed strictly statically by compiled Tree-sitter grammars and are never compiled or executed by EchoTrace.
+- **Vulnerability Reporting:** Report suspected security issues privately via the repository issue tracker's private security advisory mechanism (avoid posting exploit details in public issues until mitigated).
 - **Recommended Hardening for Exposed Hosts:**
-  1. Terminate TLS in a reverse proxy (HTTPS) and keep Docker/Compose bound to `127.0.0.1:3001:3001` behind it.
-  2. Set a strong `ECHOTRACE_API_KEY` (and treat authenticated API-key holders as authorized clients; avoid exposing cookie-based auth without CSRF protections).
+  1. Keep default `HOST=127.0.0.1` (or Docker port mapping `127.0.0.1:3001:3001`) behind a TLS-terminating reverse proxy and set `ECHOTRACE_TRUST_PROXY` to match proxy hop topology.
+  2. Configure a strong `ECHOTRACE_API_KEY` before binding publicly; never set `ECHOTRACE_ALLOW_UNAUTHENTICATED_BIND=true` on untrusted networks.
   3. Restrict `CORS_ORIGIN` to the exact production origin(s).
-  4. Tune `ECHOTRACE_MAX_CONCURRENT`, `ECHOTRACE_ANALYSIS_TIMEOUT_MS`, rate limits, `ECHOTRACE_JOB_RETENTION_DAYS`, and container memory limits (`mem_limit`) for host capacity.
-  5. Run inside a non-root container (`Dockerfile` runs as UID/GID `echotrace`).
+  4. Tune `ECHOTRACE_MAX_CONCURRENT`, queue limits, timeouts, `ECHOTRACE_RETENTION_DAYS`, `ECHOTRACE_UPLOAD_EXPIRY_MINUTES`, rate limits, and container memory limits (`mem_limit`).
+  5. Run inside the non-root runtime container (`Dockerfile` runs as UID/GID `echotrace`).

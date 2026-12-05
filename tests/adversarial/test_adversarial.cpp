@@ -4,6 +4,7 @@
 #include "echotrace/fragments/fragments.hpp"
 #include "echotrace/graph/graph.hpp"
 #include "echotrace/parsing/document.hpp"
+#include "echotrace/similarity/indexing.hpp"
 #include "echotrace/utilities/fs_traversal.hpp"
 
 #include <chrono>
@@ -213,7 +214,8 @@ TEST(AdversarialOversizedFileLimitCaseInsensitiveIgnoreAndLargeCorpusDfPrune)
     }
     ASSERT_TRUE(found_oversize_warn);
 
-    // 2. High-DF pruning warning & fast candidate scaling on >100 same-language files sharing boilerplate
+    // 2. Mass-copying (>80% copies in 100-file corpus) retains full recall in Indexed mode,
+    //    while explicit IndexingOptions DF pruning still emits warnings when opted into.
     std::vector<ParsedSource> bulk;
     const std::string common_boiler =
         "int shared_boilerplate_header(int x, int y) { int z = x * 3 + y * 7; if (z > 10) return z - 5; return z + 2; }\n";
@@ -224,12 +226,26 @@ TEST(AdversarialOversizedFileLimitCaseInsensitiveIgnoreAndLargeCorpusDfPrune)
                            "; default: return " + std::to_string(i) + "; } }\n";
         bulk.push_back(parse_source(common_boiler + uniq, Language::Cpp, "b" + std::to_string(i) + ".cpp"));
     }
-    // Make file 0 and file 1 share an additional non-boilerplate function clone
     const std::string real_clone =
         "int compute_hash_step(const unsigned char* s, int len) { unsigned int h = 5381; for (int i=0;i<len;++i) h=((h<<5)+h)+s[i]; return (int)h; }\n";
     bulk[0] = parse_source(common_boiler + real_clone, Language::Cpp, "b0.cpp");
     bulk[1] = parse_source(common_boiler + real_clone, Language::Cpp, "b1.cpp");
 
+    // Explicit DF pruning via IndexingOptions works deterministically when opted in.
+    std::vector<std::string> idx_warnings;
+    const auto explicit_inv = indexing::build_index(bulk, SimilarityMode::Hybrid);
+    indexing::IndexingOptions prune_opts;
+    prune_opts.min_docs_for_df_prune = 100;
+    prune_opts.max_df_ratio = 0.75;
+    (void)indexing::candidate_pairs(explicit_inv, 1, SimilarityMode::Hybrid, prune_opts, &idx_warnings);
+    bool saw_df_prune = false;
+    for (const auto& w : idx_warnings)
+    {
+        if (w.find("boilerplate hash posting") != std::string::npos) saw_df_prune = true;
+    }
+    ASSERT_TRUE(saw_df_prune);
+
+    // Default Indexed analysis retains top real clone (b0, b1).
     analysis::AnalysisOptions bopts;
     bopts.mode = analysis::ComparisonMode::Indexed;
     bopts.threshold = 70.0;
@@ -237,10 +253,101 @@ TEST(AdversarialOversizedFileLimitCaseInsensitiveIgnoreAndLargeCorpusDfPrune)
     ASSERT_FALSE(bres.matches.empty());
     ASSERT_EQ(bres.matches[0].lhs, static_cast<std::size_t>(0));
     ASSERT_EQ(bres.matches[0].rhs, static_cast<std::size_t>(1));
-    bool saw_df_prune = false;
-    for (const auto& w : bres.warnings)
+
+    // Mass copy test: 85 identical copies out of 100 files must NOT be hidden in Indexed mode!
+    std::vector<ParsedSource> mass_copy;
+    const std::string ring_src =
+        "int ring_solve(const int* arr, int n) { int s = 0; for (int i = 0; i < n; ++i) { s += arr[i] * 2 + 1; } return s; }\n";
+    for (int i = 0; i < 85; ++i)
     {
-        if (w.find("boilerplate hash posting") != std::string::npos) saw_df_prune = true;
+        mass_copy.push_back(parse_source(ring_src, Language::Cpp, "ring_" + std::to_string(i) + ".cpp"));
     }
-    ASSERT_TRUE(saw_df_prune);
+    static constexpr const char* kOrthoTemplates[15] = {
+        "struct BitBox { unsigned a : 3; unsigned b : 5; int pack() const { return (a << 5) | b; } };\n",
+        "enum class Color { Red, Green, Blue }; int tint(Color c) { switch (c) { case Color::Red: return 11; case Color::Green: return 22; default: return 33; } }\n",
+        "void mat_add(double* out, const double* x, const double* y, int r, int c) { for (int i = 0; i < r * c; ++i) { out[i] = x[i] - y[i] * 0.5; } }\n",
+        "unsigned long long fact_rec(unsigned n) { if (n <= 1) return 1ULL; return n * fact_rec(n - 1); }\n",
+        "void flip_chars(char* p, char* q) { while (p < q) { char t = *p; *p++ = *q; *q-- = t; } }\n",
+        "int bin_find(const int* v, int lo, int hi, int key) { while (lo <= hi) { int m = lo + (hi - lo) / 2; if (v[m] == key) return m; if (v[m] < key) lo = m + 1; else hi = m - 1; } return -1; }\n",
+        "struct Link { int val; Link* next; }; int walk_sum(const Link* h) { int acc = 0; while (h) { acc ^= h->val; h = h->next; } return acc; }\n",
+        "union RawFloat { float f; unsigned u; }; unsigned raw_bits(float x) { RawFloat rf; rf.f = x; return rf.u & 0x7fffffffU; }\n",
+        "namespace geo { struct Pt { double x; double y; }; double manhattan(Pt a, Pt b) { double dx = a.x > b.x ? a.x - b.x : b.x - a.x; double dy = a.y > b.y ? a.y - b.y : b.y - a.y; return dx + dy; } }\n",
+        "template <typename T> T clamp3(T v, T lo, T hi) { return v < lo ? lo : (v > hi ? hi : v); }\n",
+        "int digit_root(int n) { int s = 0; do { s += n % 10; n /= 10; } while (n > 0); return s; }\n",
+        "int pop_zeros(unsigned x) { int z = 0; for (int k = 0; k < 32; ++k) { if (((x >> k) & 1U) == 0U) ++z; } return z; }\n",
+        "class Accum { int total_ = 1; public: void mul(int k) { total_ *= k; } int get() const { return total_; } };\n",
+        "double safe_div(double a, double b) { try { if (b == 0.0) throw 1; return a / b; } catch (int) { return 0.0; } }\n",
+        "bool sorted_ok(const float* d, int n) { for (int k = 1; k < n; ++k) { if (d[k - 1] > d[k]) return false; } return true; }\n"
+    };
+    for (int i = 0; i < 15; ++i)
+    {
+        mass_copy.push_back(parse_source(kOrthoTemplates[i], Language::Cpp, "ortho_" + std::to_string(i) + ".cpp"));
+    }
+    analysis::AnalysisOptions m_idx_opts;
+    m_idx_opts.mode = analysis::ComparisonMode::Indexed;
+    m_idx_opts.threshold = 70.0;
+    m_idx_opts.max_kept_matches = 5000;
+    auto m_idx = analysis::analyze(mass_copy, m_idx_opts);
+    analysis::AnalysisOptions m_ex_opts = m_idx_opts;
+    m_ex_opts.mode = analysis::ComparisonMode::Exhaustive;
+    auto m_ex = analysis::analyze(std::move(mass_copy), m_ex_opts);
+    ASSERT_EQ(m_idx.summary.matches_above_threshold, static_cast<std::size_t>(85 * 84 / 2));
+    ASSERT_EQ(m_idx.summary.matches_above_threshold, m_ex.summary.matches_above_threshold);
+}
+
+TEST(AdversarialBaselineSizeLimitsNestedExclusionAndIgnoredDirWarning)
+{
+    TempDirGuard tg("baseline_limits");
+    std::filesystem::create_directories(tg.dir / "starter");
+    std::filesystem::create_directories(tg.dir / "Build");
+
+    const std::string starter_code =
+        "int helper_shared(int x) { int y = x * 2 + 1; return y; }\n";
+    const std::string exact_code = starter_code; // exact size tested dynamically
+    std::ofstream(tg.dir / "starter" / "small.cpp", std::ios::binary) << starter_code;
+    const auto exact_bytes = starter_code.size();
+
+    // Ignored dir warning
+    std::ofstream(tg.dir / "Build" / "generated.cpp") << "int gen() { return 0; }";
+
+    // Submission files (one of which duplicates starter + custom logic)
+    std::ofstream(tg.dir / "s1.cpp") << starter_code + "int unique_a(int n) { int s = 0; for (int i=0;i<n;++i) s+=i; return s; }\n";
+    std::ofstream(tg.dir / "s2.cpp") << starter_code + "int unique_b(int m) { int r = 0; for (int k=0;k<m;++k) r+=k; return r; }\n";
+
+    // 1. Direct baseline loading: below limit, exact limit, exceeding limit, and 0 (unlimited)
+    ParseOptions po;
+    auto b_below = analysis::load_baseline((tg.dir / "starter").string(), po, exact_bytes + 1);
+    ASSERT_EQ(b_below.files.size(), static_cast<std::size_t>(1));
+
+    auto b_exact = analysis::load_baseline((tg.dir / "starter").string(), po, exact_bytes);
+    ASSERT_EQ(b_exact.files.size(), static_cast<std::size_t>(1));
+
+    auto b_over = analysis::load_baseline((tg.dir / "starter").string(), po, exact_bytes - 1);
+    ASSERT_EQ(b_over.files.size(), static_cast<std::size_t>(0));
+    bool saw_base_skip = false;
+    for (const auto& w : b_over.warnings)
+    {
+        if (w.find("exceeds limit") != std::string::npos) saw_base_skip = true;
+    }
+    ASSERT_TRUE(saw_base_skip);
+
+    auto b_unlim = analysis::load_baseline((tg.dir / "starter").string(), po, 0);
+    ASSERT_EQ(b_unlim.files.size(), static_cast<std::size_t>(1));
+
+    // 2. Nested baseline folder inside submission directory MUST be excluded from submissions!
+    analysis::AnalysisOptions opts;
+    opts.baseline_path = (tg.dir / "starter").string();
+    opts.mode = analysis::ComparisonMode::Exhaustive;
+    opts.threshold = 0.0;
+    auto dir_res = analysis::analyze_directory(tg.dir.string(), opts);
+    ASSERT_EQ(dir_res.summary.files, static_cast<std::size_t>(2)); // s1 & s2 ONLY (starter/small.cpp excluded!)
+    bool saw_nested_excl = false;
+    bool saw_ignored_dir = false;
+    for (const auto& w : dir_res.warnings)
+    {
+        if (w.find("nested inside submission root") != std::string::npos) saw_nested_excl = true;
+        if (w.find("build/dependency/hidden directory") != std::string::npos) saw_ignored_dir = true;
+    }
+    ASSERT_TRUE(saw_nested_excl);
+    ASSERT_TRUE(saw_ignored_dir);
 }

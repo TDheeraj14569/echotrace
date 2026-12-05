@@ -43,7 +43,7 @@ EchoTrace is a deterministic static-analysis platform written in C++20 with vend
 
 - C++20 compiler: GCC 13+ / Clang 16+ / MSVC 19.3x+
 - CMake >= 3.21 and Ninja (or Visual Studio / Make)
-- Node.js >= 20 (tested on Node 22 and Node 24)
+- Node.js >= 22 (tested on Node 22 and Node 24)
 
 All C/C++ third-party dependencies (`tree-sitter` + 7 grammar packages + `nlohmann/json`) are vendored under `third_party/` and require zero external C++ downloads.
 
@@ -105,8 +105,11 @@ Exposes the complete compiled engine, backend, SQLite store, and built frontend 
 # Analyze a directory using hybrid scoring and indexed search (JSON report)
 echotrace analyze ./submissions --format json -o report.json
 
-# Subtract starter template code before comparing submissions
+# Explainable matched regions gap tuning & baseline subtraction
 echotrace analyze ./submissions --baseline ./starter_code --similarity hybrid --threshold 25 -o report.html --format html
+
+# Analyze collision-safe staged submissions via JSON manifest
+echotrace analyze --manifest ./manifest.json --format json -o report.json
 
 # Compare two specific files exhaustively
 echotrace compare student_a.py student_b.py --format text
@@ -125,6 +128,8 @@ echotrace --version
 echotrace --self-test
 ```
 
+CLI exit codes: `0` on success, `1` on runtime/I/O/analysis failure, `2` on invalid CLI arguments or bad numeric values (e.g. `NaN`, out-of-range thresholds).
+
 ---
 
 ## HTTP API Summary
@@ -140,9 +145,35 @@ echotrace --self-test
 | `/api/results/:id` | `GET` | Full Schema `2.0.0` result payload enriched with collision-safe `fileId` links |
 | `/api/results/:id/graph` | `GET` | Relationship graph nodes, edges, clusters, centrality, and modularity summary |
 | `/api/results/:id/files/:fileId` | `GET` | Path-traversal-guarded source file retrieval for side-by-side comparison |
+| `/api/results/:id/compare` | `GET` | On-demand side-by-side pair comparison (`?lhsFileId=&rhsFileId=`) for `--top N` omitted pairs |
 | `/api/results/:id/export` | `GET` | Downloads report (`?format=json\|csv\|html\|text`) |
 | `/api/results/:id` | `DELETE` | Cancels if active, removes SQLite job/files rows, deletes upload directory |
 | `/api/benchmark` | `GET` / `POST` | Lists saved benchmarks or runs `echotrace benchmark` synchronously |
+
+---
+
+## Backend Configuration & Environment Variables
+
+| Variable | Default | Purpose |
+| :--- | :--- | :--- |
+| `HOST` | `127.0.0.1` | Bind host. Non-loopback binding rejects startup without `ECHOTRACE_API_KEY` or `ECHOTRACE_ALLOW_UNAUTHENTICATED_BIND=true`. |
+| `PORT` | `3001` | HTTP server listen port. |
+| `ECHOTRACE_API_KEY` | *(empty)* | Single-tenant API key protecting all `/api/*` endpoints except `/api/health` (`X-API-Key` or `Bearer`). |
+| `ECHOTRACE_ALLOW_UNAUTHENTICATED_BIND` | `false` | Must be `true` to bind a non-loopback `HOST` without `ECHOTRACE_API_KEY` (use only on trusted private networks). |
+| `ECHOTRACE_TRUST_PROXY` | `false` | Express `trust proxy` setting gating `X-Forwarded-Host` and proxy client IPs. |
+| `CORS_ORIGIN` | localhost origins | Comma-separated allowed browser origins for CORS. |
+| `ECHOTRACE_BIN` | auto-detected | Path to compiled `echotrace` binary (`build/release`, `build/debug`, or `/usr/local/bin/echotrace`). |
+| `ECHOTRACE_DATA_DIR` | `web/backend/data` | SQLite database storage directory. |
+| `ECHOTRACE_UPLOAD_DIR` | `web/backend/uploads` | Staged submission storage directory. |
+| `ECHOTRACE_DB_PATH` | `<dataDir>/echotrace.sqlite` | Override SQLite database path. |
+| `ECHOTRACE_STATIC_DIR` | `web/frontend/dist` | Pre-built React frontend bundle served by Express. |
+| `ECHOTRACE_MAX_FILE_BYTES` / `_TOTAL_BYTES` | `2 MiB` / `25 MiB` | Per-file and live aggregate upload byte caps. |
+| `ECHOTRACE_MAX_FILES` / `_BASELINE_FILES` | `500` / `50` | Maximum submission and starter files per job. |
+| `ECHOTRACE_MAX_CONCURRENT` / `_QUEUED_JOBS` | `2` / `100` | Concurrent analysis subprocesses and queued backlog limit. |
+| `ECHOTRACE_MAX_QUEUED_BENCHMARKS` | `5` | Maximum waiting benchmark requests before returning HTTP `503`. |
+| `ECHOTRACE_ANALYSIS_TIMEOUT_MS` / `_BENCHMARK_TIMEOUT_MS` | `60000` / `60000` | Per-process watchdog timeout before `SIGTERM -> SIGKILL` escalation. |
+| `ECHOTRACE_RETENTION_DAYS` / `_UPLOAD_EXPIRY_MINUTES` | `30` / `60` | Terminal job retention window and unstarted uploaded job expiry timeout. |
+| `ECHOTRACE_RATE_LIMIT_WINDOW_MS` / `_MAX` | `60000` / `120` | Sliding rate-limit window on mutating API routes. |
 
 ---
 
@@ -151,16 +182,18 @@ echotrace --self-test
 ```text
 echotrace/
 ├── CMakeLists.txt & CMakePresets.json   # C++20 build system, strict warnings, CTest targets
+├── Makefile & build.ps1                 # Developer build wrappers (Ninja/Make and PowerShell)
 ├── cmake/ThirdParty.cmake               # Isolated static compilation of vendored grammars
 ├── third_party/                         # Pinned Tree-sitter core, 7 grammars, nlohmann/json
 ├── include/echotrace/                   # Public C++20 headers (core, parsing, fingerprint, analysis, graph, reporting)
 ├── src/                                 # C++20 implementation, 7 language adapters, CLI (`src/cli/main.cpp`)
-├── tests/                               # Unit, integration, and adversarial C++ test suites
+├── sample_files/                        # Sample C++ / starter inputs used by CLI smoke checks
+├── tests/                               # Unit, adversarial, integration, and 6-language evaluation suites
 ├── benchmarks/benchmark.cpp             # Standalone Release benchmark harness
 ├── web/backend/                         # Express 4 API + better-sqlite3 persistence + engine worker
 ├── web/frontend/                        # React 18 + TypeScript + Cytoscape.js workbench
-├── .github/workflows/ci.yml             # Multi-platform CI (Ubuntu Debug/Release/Sanitizer, Windows MSVC, Node tests)
-├── Dockerfile & docker-compose.yml      # Multi-stage production container & persistent volumes
+├── .github/workflows/ci.yml             # Ubuntu Debug/Release/Sanitizer, Windows MSVC, Node 22/24, Docker Smoke CI
+├── Dockerfile, .dockerignore, compose   # Non-root multi-stage container & persistent volumes
 ├── DESIGN.md                            # Algorithms, architecture, data structures, and tradeoffs
 ├── BENCHMARKS.md                        # Observed empirical benchmark results and methodology
 ├── SECURITY.md                          # Security controls, threat model, and API auth configuration
@@ -176,13 +209,13 @@ Measured on Windows `x86_64` Release binary (`v2.0.0`, `seed=42`, `threshold=35.
 
 | Corpus Files | Tokens | Precision | Recall | F1 | Exhaustive (1t) | Indexed (1t) | Indexed (16t) |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| 20 (`lines=40`) | 2,163 | 100.00% | 100.00% | 100.00% | 0.71 ms | 0.86 ms | 3.85 ms |
-| 40 (`lines=60`) | 4,621 | 100.00% | 100.00% | 100.00% | 2.34 ms | 2.81 ms | 5.70 ms |
-| 60 (`lines=60`) | 5,534 | 100.00% | 100.00% | 100.00% | 4.00 ms | 4.74 ms | 7.38 ms |
-| 100 (`lines=80`) | 7,548 | 100.00% | 100.00% | 100.00% | 8.90 ms | 8.58 ms | 13.12 ms |
-| 200 (`lines=100`) | 27,918 | 60.00%* | 100.00% | 75.00% | 97.26 ms | 92.84 ms | 67.75 ms |
+| 20 (`lines=40`) | 2,163 | 100.00% | 100.00% | 100.00% | 0.77 ms | 1.48 ms | 4.08 ms |
+| 40 (`lines=60`) | 4,621 | 100.00% | 100.00% | 100.00% | 2.47 ms | 4.61 ms | 5.44 ms |
+| 60 (`lines=60`) | 5,534 | 100.00% | 100.00% | 100.00% | 3.81 ms | 4.10 ms | 7.20 ms |
+| 100 (`lines=80`) | 7,548 | 100.00% | 100.00% | 100.00% | 8.24 ms | 10.74 ms | 11.60 ms |
+| 200 (`lines=100`) | 27,918 | 60.00%* | 100.00% | 75.00% | 115.73 ms | 116.36 ms | 75.67 ms |
 
-*At 200 files, the benchmark corpus scales to 72 true positive pairs (`100.00%` recall) and uses cyclic $\text{STS}(19)$ combinations across 19 domain idioms for negatives, where minor single-idiom overlap occasionally crosses 35% (`48` of `3,163` negative pairs = `1.52%` false-positive rate). See [BENCHMARKS.md](BENCHMARKS.md) for multi-seed variance and the independent evaluation suite.*
+*At 200 files, the benchmark corpus scales to 72 true positive pairs (`100.00%` recall) and uses cyclic $\text{STS}(19)$ combinations across 19 domain idioms for negatives, where minor single-idiom overlap occasionally crosses 35% (`48` of `3,163` negative pairs = `1.52%` false-positive rate). See [BENCHMARKS.md](BENCHMARKS.md) for multi-seed variance and the 6-language independent evaluation suite.*
 
 ---
 

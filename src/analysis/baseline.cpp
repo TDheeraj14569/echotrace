@@ -1,6 +1,7 @@
 #include "echotrace/analysis/baseline.hpp"
 #include "echotrace/utilities/fs_traversal.hpp"
 #include "echotrace/utilities/io.hpp"
+#include "echotrace/utilities/text.hpp"
 
 #include <algorithm>
 #include <filesystem>
@@ -87,7 +88,9 @@ BaselineCorpus build_baseline_from_sources(const std::vector<ParsedSource>& base
     return corpus;
 }
 
-BaselineCorpus load_baseline(const std::string& path, const ParseOptions& opts)
+BaselineCorpus load_baseline(const std::string& path,
+                             const ParseOptions& opts,
+                             std::size_t max_file_bytes)
 {
     std::error_code ec;
     const auto status = std::filesystem::status(std::filesystem::path(path), ec);
@@ -96,14 +99,18 @@ BaselineCorpus load_baseline(const std::string& path, const ParseOptions& opts)
         throw std::runtime_error("cannot access baseline path '" + path + "': " + ec.message());
     }
 
+    std::vector<std::string> warnings;
     std::vector<fs::DiscoveredFile> discovered;
     if (std::filesystem::is_directory(status))
     {
-        discovered = fs::discover_sources(path);
+        fs::DiscoveryOptions d_opts;
+        d_opts.deduplicate = true;
+        d_opts.warnings = &warnings;
+        discovered = fs::discover_sources(path, d_opts);
     }
     else if (std::filesystem::is_regular_file(status))
     {
-        discovered.push_back({path, std::filesystem::path(path).filename().string()});
+        discovered.push_back({path, text::normalize_slashes(std::filesystem::path(path).filename().string())});
     }
     else
     {
@@ -117,11 +124,35 @@ BaselineCorpus load_baseline(const std::string& path, const ParseOptions& opts)
     {
         const Language lang = detect_language(f.display, opts.detection);
         if (lang == Language::Unknown) continue;
-        const std::string content = io::read_file(f.path);
-        baseline_sources.push_back(parse_source(content, lang, f.display, opts));
+
+        try
+        {
+            if (max_file_bytes > 0)
+            {
+                std::error_code sz_ec;
+                const auto fsz = std::filesystem::file_size(std::filesystem::path(f.path), sz_ec);
+                if (!sz_ec && fsz > max_file_bytes)
+                {
+                    warnings.push_back(
+                        "skipped oversized baseline file '" + f.display + "' (" +
+                        std::to_string(fsz) + " bytes exceeds limit " +
+                        std::to_string(max_file_bytes) + ")");
+                    continue;
+                }
+            }
+
+            const std::string content = io::read_file(f.path);
+            baseline_sources.push_back(parse_source(content, lang, f.display, opts));
+        }
+        catch (const std::exception& ex)
+        {
+            warnings.push_back("failed reading baseline '" + f.display + "': " + ex.what());
+        }
     }
 
-    return build_baseline_from_sources(baseline_sources);
+    auto corpus = build_baseline_from_sources(baseline_sources);
+    corpus.warnings.insert(corpus.warnings.end(), warnings.begin(), warnings.end());
+    return corpus;
 }
 
 void apply_baseline(ParsedSource& doc, const BaselineCorpus& baseline)

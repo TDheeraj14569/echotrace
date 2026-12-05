@@ -28,12 +28,14 @@ std::size_t accumulate_postings(
     const std::unordered_map<std::uint64_t, std::vector<std::size_t>>& postings,
     std::size_t lang_doc_count,
     const IndexingOptions& opts,
+    bool dedup_during_collect,
     std::vector<std::uint64_t>& hit_keys)
 {
     std::size_t pruned_hashes = 0;
     const std::size_t df_limit = (lang_doc_count >= opts.min_docs_for_df_prune && opts.max_df_ratio > 0.0)
         ? std::max<std::size_t>(2, static_cast<std::size_t>(std::floor(static_cast<double>(lang_doc_count) * opts.max_df_ratio)))
         : std::size_t{0};
+    std::size_t compact_threshold = 262144;
 
     for (const auto& [hash, doc_indices] : postings)
     {
@@ -58,6 +60,12 @@ std::size_t accumulate_postings(
                     hit_keys.push_back(pack_pair(i, j));
                 }
             }
+        }
+        if (dedup_during_collect && hit_keys.size() >= compact_threshold)
+        {
+            std::sort(hit_keys.begin(), hit_keys.end());
+            hit_keys.erase(std::unique(hit_keys.begin(), hit_keys.end()), hit_keys.end());
+            compact_threshold = std::max<std::size_t>(262144, hit_keys.size() * 2);
         }
     }
     return pruned_hashes;
@@ -111,6 +119,7 @@ std::vector<std::pair<std::size_t, std::size_t>> candidate_pairs(
     std::vector<std::string>* warnings)
 {
     const std::size_t threshold = std::max<std::size_t>(1, min_shared);
+    const bool dedup_during_collect = (threshold <= 1);
     std::vector<std::uint64_t> tok_hits;
     std::vector<std::uint64_t> ast_hits;
     std::size_t total_pruned_hashes = 0;
@@ -121,12 +130,12 @@ std::vector<std::pair<std::size_t, std::size_t>> candidate_pairs(
         if (sim_mode == SimilarityMode::Token || sim_mode == SimilarityMode::Hybrid)
         {
             total_pruned_hashes += accumulate_postings(
-                lidx.token_postings, lidx.document_count, indexing_opts, tok_hits);
+                lidx.token_postings, lidx.document_count, indexing_opts, dedup_during_collect, tok_hits);
         }
         if (sim_mode == SimilarityMode::Ast || sim_mode == SimilarityMode::Hybrid)
         {
             total_pruned_hashes += accumulate_postings(
-                lidx.ast_postings, lidx.document_count, indexing_opts, ast_hits);
+                lidx.ast_postings, lidx.document_count, indexing_opts, dedup_during_collect, ast_hits);
         }
     }
 

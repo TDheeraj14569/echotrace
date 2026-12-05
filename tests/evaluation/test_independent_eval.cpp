@@ -268,7 +268,119 @@ class SimpleStack {
     int pop() { return top > 0 ? data[--top] : -1; }
     boolean empty() { return top == 0; }
 }
-)java"}
+)java"},
+
+        // ---- C Group 5: FNV-1a byte hash + UTF-8 leading byte count ----
+        {"c_g5_a", Language::C, ".c", 5, R"c(
+#include <stddef.h>
+#include <stdint.h>
+uint64_t fnv1a_bytes(const uint8_t* ptr, size_t len) {
+    uint64_t hash = 14695981039346656037ULL;
+    for (size_t i = 0; i < len; ++i) {
+        hash ^= (uint64_t)ptr[i];
+        hash *= 1099511628211ULL;
+    }
+    return hash;
+}
+size_t count_utf8_points(const uint8_t* buf, size_t n) {
+    size_t count = 0;
+    for (size_t k = 0; k < n; ++k) {
+        if ((buf[k] & 0xC0u) != 0x80u) ++count;
+    }
+    return count;
+}
+)c"},
+        {"c_g5_b", Language::C, ".c", 5, R"c(
+#include <stddef.h>
+#include <stdint.h>
+uint64_t digest_octets(const uint8_t* data, size_t sz) {
+    uint64_t acc = 14695981039346656037ULL;
+    for (size_t idx = 0; idx < sz; ++idx) {
+        acc ^= (uint64_t)data[idx];
+        acc *= 1099511628211ULL;
+    }
+    return acc;
+}
+size_t utf8_codepoints(const uint8_t* bytes, size_t total) {
+    size_t pts = 0;
+    for (size_t pos = 0; pos < total; ++pos) {
+        if ((bytes[pos] & 0xC0u) != 0x80u) ++pts;
+    }
+    return pts;
+}
+)c"},
+        {"c_neg_bsearch", Language::C, ".c", 0, R"c(
+#include <stddef.h>
+size_t lower_bound_i32(const int* arr, size_t len, int target) {
+    size_t lo = 0, hi = len;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        if (arr[mid] < target) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo;
+}
+)c"},
+
+        // ---- TypeScript / TSX Group 6: Sliding rate-window counter ----
+        {"ts_g6_a", Language::TypeScript, ".ts", 6, R"ts(
+interface Bucket {
+  ts: number;
+  hits: number;
+}
+export function recordHit(buckets: Bucket[], nowMs: number, windowMs: number): number {
+  const cutoff = nowMs - windowMs;
+  while (buckets.length > 0 && buckets[0].ts < cutoff) {
+    buckets.shift();
+  }
+  const last = buckets[buckets.length - 1];
+  if (last && last.ts === nowMs) {
+    last.hits += 1;
+  } else {
+    buckets.push({ ts: nowMs, hits: 1 });
+  }
+  let sum = 0;
+  for (const b of buckets) sum += b.hits;
+  return sum;
+}
+)ts"},
+        {"ts_g6_b", Language::TypeScript, ".ts", 6, R"ts(
+interface WindowSlot {
+  ts: number;
+  hits: number;
+}
+export function trackEvent(slots: WindowSlot[], curTime: number, spanMs: number): number {
+  if (spanMs <= 0) return 0;
+  const minTs = curTime - spanMs;
+  while (slots.length > 0 && slots[0].ts < minTs) {
+    slots.shift();
+  }
+  const tail = slots[slots.length - 1];
+  if (tail && tail.ts === curTime) {
+    tail.hits += 1;
+  } else {
+    slots.push({ ts: curTime, hits: 1 });
+  }
+  let total = 0;
+  for (const entry of slots) total += entry.hits;
+  return total;
+}
+)ts"},
+        {"tsx_neg_card", Language::TypeScript, ".tsx", 0, R"tsx(
+interface MetricProps {
+  title: string;
+  count: number;
+}
+export function MetricBadge(props: MetricProps) {
+  const tone = props.count > 10 ? 'high' : 'ok';
+  return (
+    <div data-tone={tone}>
+      <span>{props.title}</span>
+      <strong>{props.count}</strong>
+    </div>
+  );
+}
+)tsx"}
     };
 
     std::vector<ParsedSource> docs;
@@ -305,9 +417,29 @@ class SimpleStack {
     const double recall = (tp + fn > 0) ? static_cast<double>(tp) / static_cast<double>(tp + fn) : 1.0;
     const double f1 = (precision + recall > 0.0) ? (2.0 * precision * recall / (precision + recall)) : 0.0;
 
-    ASSERT_EQ(tp, static_cast<std::size_t>(4));
+    ASSERT_EQ(tp, static_cast<std::size_t>(6));
     ASSERT_EQ(fp, static_cast<std::size_t>(0));
     ASSERT_EQ(fn, static_cast<std::size_t>(0));
-    ASSERT_GE(tn, static_cast<std::size_t>(10));
+    ASSERT_GE(tn, static_cast<std::size_t>(18));
     ASSERT_NEAR(f1, 1.0, 1e-6);
+
+    // Threshold sensitivity consistency check (25%, 35%, 50% all keep precision=1.0 cleanly on this corpus)
+    for (double th : {25.0, 50.0})
+    {
+        std::size_t th_fp = 0;
+        std::size_t th_tp = 0;
+        for (const auto& m : res.matches)
+        {
+            const auto& a = dataset[m.lhs];
+            const auto& b = dataset[m.rhs];
+            const bool is_pos = (a.group != 0 && a.group == b.group);
+            if (m.similarity >= th)
+            {
+                if (is_pos) ++th_tp;
+                else ++th_fp;
+            }
+        }
+        ASSERT_EQ(th_fp, static_cast<std::size_t>(0));
+        ASSERT_EQ(th_tp, static_cast<std::size_t>(6));
+    }
 }

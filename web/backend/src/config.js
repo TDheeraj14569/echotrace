@@ -44,6 +44,40 @@ function parseNonNegativeInt(raw, fallback, name = 'value') {
   return n;
 }
 
+function parseBoolean(raw, fallback = false) {
+  if (raw === undefined || raw === null || raw === '') return fallback;
+  if (typeof raw === 'boolean') return raw;
+  const norm = String(raw).trim().toLowerCase();
+  if (norm === 'true' || norm === '1' || norm === 'yes') return true;
+  if (norm === 'false' || norm === '0' || norm === 'no') return false;
+  throw new Error(`Invalid boolean configuration value: '${raw}'`);
+}
+
+function parseTrustProxy(raw) {
+  if (raw === undefined || raw === null || raw === '') return false;
+  if (typeof raw === 'boolean' || typeof raw === 'number') return raw;
+  const norm = String(raw).trim();
+  const lower = norm.toLowerCase();
+  if (lower === 'false' || lower === '0' || lower === 'no') return false;
+  if (lower === 'true') return true;
+  if (/^\d+$/.test(norm)) return Number(norm);
+  return norm;
+}
+
+function isLoopbackHost(host) {
+  const norm = String(host || '').trim().toLowerCase();
+  return norm === '127.0.0.1' || norm === '::1' || norm === 'localhost' || norm === '::ffff:127.0.0.1';
+}
+
+function validateSecurityPosture(config) {
+  if (!isLoopbackHost(config.host) && !config.apiKey && !config.allowUnauthenticatedBind) {
+    throw new Error(
+      `Refusing to bind unauthenticated EchoTrace server to non-loopback host '${config.host}'. ` +
+      'Set ECHOTRACE_API_KEY, bind HOST=127.0.0.1, or explicitly set ECHOTRACE_ALLOW_UNAUTHENTICATED_BIND=true.'
+    );
+  }
+}
+
 function parseCorsOrigins(raw) {
   if (!raw || typeof raw !== 'string') {
     return [
@@ -74,7 +108,13 @@ function createConfig(overrides = {}) {
 
   return {
     port: parsePositiveInt(overrides.port ?? process.env.PORT, 3001, 'PORT'),
-    host: overrides.host || process.env.HOST || '0.0.0.0',
+    host: overrides.host || process.env.HOST || '127.0.0.1',
+    allowUnauthenticatedBind: overrides.allowUnauthenticatedBind !== undefined
+      ? parseBoolean(overrides.allowUnauthenticatedBind, false)
+      : parseBoolean(process.env.ECHOTRACE_ALLOW_UNAUTHENTICATED_BIND, false),
+    trustProxy: overrides.trustProxy !== undefined
+      ? parseTrustProxy(overrides.trustProxy)
+      : parseTrustProxy(process.env.ECHOTRACE_TRUST_PROXY),
     repoRoot,
     dataDir,
     uploadDir,
@@ -106,6 +146,16 @@ function createConfig(overrides = {}) {
       2,
       'ECHOTRACE_MAX_CONCURRENT'
     ),
+    maxQueuedJobs: parsePositiveInt(
+      overrides.maxQueuedJobs ?? process.env.ECHOTRACE_MAX_QUEUED_JOBS,
+      100,
+      'ECHOTRACE_MAX_QUEUED_JOBS'
+    ),
+    maxQueuedBenchmarks: parsePositiveInt(
+      overrides.maxQueuedBenchmarks ?? process.env.ECHOTRACE_MAX_QUEUED_BENCHMARKS,
+      5,
+      'ECHOTRACE_MAX_QUEUED_BENCHMARKS'
+    ),
     analysisTimeoutMs: parsePositiveInt(
       overrides.analysisTimeoutMs ?? process.env.ECHOTRACE_ANALYSIS_TIMEOUT_MS,
       60_000,
@@ -120,6 +170,11 @@ function createConfig(overrides = {}) {
       overrides.jobRetentionDays ?? process.env.ECHOTRACE_RETENTION_DAYS,
       30,
       'ECHOTRACE_RETENTION_DAYS'
+    ),
+    uploadedJobExpiryMinutes: parseNonNegativeInt(
+      overrides.uploadedJobExpiryMinutes ?? process.env.ECHOTRACE_UPLOAD_EXPIRY_MINUTES,
+      60,
+      'ECHOTRACE_UPLOAD_EXPIRY_MINUTES'
     ),
     rateLimitWindowMs: parsePositiveInt(
       overrides.rateLimitWindowMs ?? process.env.ECHOTRACE_RATE_LIMIT_WINDOW_MS,
@@ -143,4 +198,6 @@ module.exports = {
   BACKEND_ROOT,
   createConfig,
   resolveDefaultBinary,
+  isLoopbackHost,
+  validateSecurityPosture,
 };

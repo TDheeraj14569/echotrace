@@ -222,6 +222,10 @@ function createSqliteStore(dbPath) {
       SELECT id, storage_dir FROM jobs
       WHERE status IN ('completed', 'failed', 'cancelled') AND updated_at < ?
     `),
+    selectExpiredUploadedJobs: db.prepare(`
+      SELECT id, storage_dir FROM jobs
+      WHERE status = 'pending' AND stage = 'uploaded' AND updated_at < ?
+    `),
     recoverStaleRunning: db.prepare(`
       UPDATE jobs
       SET status = 'failed',
@@ -332,6 +336,14 @@ function createSqliteStore(dbPath) {
     return expired;
   });
 
+  const deleteJobsByIds = db.transaction((ids) => {
+    let deleted = 0;
+    for (const id of ids) {
+      deleted += stmts.deleteJob.run(id).changes;
+    }
+    return deleted;
+  });
+
   return {
     raw: db,
     recoverStaleJobs,
@@ -340,6 +352,9 @@ function createSqliteStore(dbPath) {
     transitionJob,
     saveCompletedAnalysis,
     purgeExpiredJobs,
+    listExpiredJobs: (olderThanIso) => stmts.selectExpiredJobs.all(olderThanIso),
+    listExpiredUploadedJobs: (olderThanIso) => stmts.selectExpiredUploadedJobs.all(olderThanIso),
+    deleteJobsByIds,
     getJob: (id) => stmts.getJob.get(id) || null,
     getJobMeta: (id) => stmts.getJobMeta.get(id) || null,
     getJobFiles: (id) => stmts.getJobFiles.all(id),

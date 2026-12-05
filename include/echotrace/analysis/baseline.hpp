@@ -39,9 +39,10 @@ struct BaselineCorpus
 };
 
 /// Load and parse starter/boilerplate baseline code from [baseline_path]
-/// (a single file or directory) using language-specific adapters.
+/// (a single file or directory) using language-specific adapters and [max_file_bytes] guard (0 = unlimited).
 BaselineCorpus load_baseline(const std::string& baseline_path,
-                             const ParseOptions& parse_opts);
+                             const ParseOptions& parse_opts,
+                             std::size_t max_file_bytes = 16ULL * 1024ULL * 1024ULL);
 
 /// Build baseline corpus directly from in-memory parsed baseline sources.
 BaselineCorpus build_baseline_from_sources(const std::vector<ParsedSource>& baseline_sources);

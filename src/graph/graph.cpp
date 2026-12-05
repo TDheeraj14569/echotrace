@@ -254,8 +254,8 @@ CloneGraph build_clone_graph(const std::vector<ParsedSource>& sources,
     {
         if (ei.lhs >= n || ei.rhs >= n || ei.lhs == ei.rhs) continue;
         if (ei.evidence_status != EvidenceStatus::Sufficient) continue;
-        if (ei.similarity <= 0.0) continue;
-        if (ei.shared_fingerprints == 0 && ei.ast_similarity <= 0.0) continue;
+        if (ei.similarity <= 0.0 && ei.max_containment <= 0.0) continue;
+        if (ei.shared_fingerprints == 0 && ei.ast_similarity <= 0.0 && ei.max_containment <= 0.0) continue;
 
         const std::size_t u = std::min(ei.lhs, ei.rhs);
         const std::size_t v = std::max(ei.lhs, ei.rhs);
@@ -291,6 +291,7 @@ CloneGraph build_clone_graph(const std::vector<ParsedSource>& sources,
         ge.region_count = ei.region_count;
         ge.coverage_a = ei.coverage_a;
         ge.coverage_b = ei.coverage_b;
+        ge.max_containment = ei.max_containment;
         ge.clone_type = ei.clone_type;
 
         const double w = std::max(1e-6, ei.similarity / 100.0);
@@ -456,6 +457,7 @@ std::string render_graph_json(const CloneGraph& graph)
            << ",\"region_count\":" << e.region_count
            << ",\"coverage_a\":" << fmt2(e.coverage_a)
            << ",\"coverage_b\":" << fmt2(e.coverage_b)
+           << ",\"max_containment\":" << fmt2(e.max_containment)
            << ",\"clone_type\":\"" << clone_type_name(e.clone_type) << "\""
            << "}";
         if (i + 1 < graph.edges.size()) os << ',';

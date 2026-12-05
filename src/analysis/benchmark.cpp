@@ -468,14 +468,16 @@ std::string build_negative_source(Language lang,
                                   std::uint64_t seed)
 {
     std::mt19937_64 local_rng(
-        seed ^
-        (static_cast<std::uint64_t>(lang) * 0x9e3779b97f4a7c15ULL) ^
-        (static_cast<std::uint64_t>(neg_idx + 1) * 0xbf58476d1ce4e5b9ULL));
+        static_cast<std::uint64_t>(seed) ^
+        (static_cast<std::uint64_t>(lang) * std::uint64_t{0x9e3779b97f4a7c15ULL}) ^
+        (static_cast<std::uint64_t>(neg_idx + 1) * std::uint64_t{0xbf58476d1ce4e5b9ULL}));
 
     std::array<std::size_t, 19> perm{};
     for (std::size_t i = 0; i < 19; ++i) perm[i] = i;
     // Seed-derived Fisher-Yates shuffle keeps assignments distinct across --seed values.
-    std::mt19937_64 lang_rng(seed ^ (static_cast<std::uint64_t>(lang) * 0x517cc1b727220a95ULL));
+    std::mt19937_64 lang_rng(
+        static_cast<std::uint64_t>(seed) ^
+        (static_cast<std::uint64_t>(lang) * std::uint64_t{0x517cc1b727220a95ULL}));
     for (std::size_t i = 18; i > 0; --i)
     {
         const std::size_t j = static_cast<std::size_t>(lang_rng() % (i + 1));

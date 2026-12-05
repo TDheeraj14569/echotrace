@@ -5,9 +5,11 @@ import type {
   BenchmarkRunRecord,
   ExportFormat,
   FileContentResponse,
+  FunctionMatch,
   HealthResponse,
   HistoryJobItem,
   JobStatusResponse,
+  MatchPair,
 } from '../types/api';
 
 const API_BASE = '/api';
@@ -194,6 +196,22 @@ export function getFileContent(
     `/results/${encodeURIComponent(jobId)}/files/${encodeURIComponent(fileId)}`,
     { signal }
   );
+}
+
+export function compareResultPair(
+  jobId: string,
+  lhsFileId: string,
+  rhsFileId: string,
+  signal?: AbortSignal
+): Promise<{
+  jobId: string;
+  lhsFileId: string;
+  rhsFileId: string;
+  match: MatchPair | null;
+  functionMatches: FunctionMatch[];
+}> {
+  const qs = new URLSearchParams({ lhsFileId, rhsFileId }).toString();
+  return requestJson(`/results/${encodeURIComponent(jobId)}/compare?${qs}`, { signal });
 }
 
 export function deleteResult(jobId: string): Promise<{ deleted: boolean; jobId: string }> {
