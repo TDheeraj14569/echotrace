@@ -156,11 +156,11 @@ CLI exit codes: `0` on success, `1` on runtime/I/O/analysis failure, `2` on inva
 
 | Variable | Default | Purpose |
 | :--- | :--- | :--- |
-| `HOST` | `127.0.0.1` | Bind host. Non-loopback binding rejects startup without `ECHOTRACE_API_KEY` or `ECHOTRACE_ALLOW_UNAUTHENTICATED_BIND=true`. |
+| `HOST` | `127.0.0.1` | Bind host. Bare non-loopback binds reject startup without `ECHOTRACE_API_KEY` or `ECHOTRACE_ALLOW_UNAUTHENTICATED_BIND=true` (auto-handled on managed PaaS runtimes like Render alongside [`render.yaml`](render.yaml)). |
 | `PORT` | `3001` | HTTP server listen port. |
 | `ECHOTRACE_API_KEY` | *(empty)* | Single-tenant API key protecting all `/api/*` endpoints except `/api/health` (`X-API-Key` or `Bearer`). |
-| `ECHOTRACE_ALLOW_UNAUTHENTICATED_BIND` | `false` | Must be `true` to bind a non-loopback `HOST` without `ECHOTRACE_API_KEY` (use only on trusted private networks). |
-| `ECHOTRACE_TRUST_PROXY` | `false` | Express `trust proxy` setting gating `X-Forwarded-Host` and proxy client IPs. |
+| `ECHOTRACE_ALLOW_UNAUTHENTICATED_BIND` | `false` | Must be `true` to bind a non-loopback `HOST` without `ECHOTRACE_API_KEY` on self-hosted hosts. |
+| `ECHOTRACE_TRUST_PROXY` | `false` (`1` on PaaS) | Express `trust proxy` setting gating `X-Forwarded-Host` and proxy client IPs. |
 | `CORS_ORIGIN` | localhost origins | Comma-separated allowed browser origins for CORS. |
 | `ECHOTRACE_BIN` | auto-detected | Path to compiled `echotrace` binary (`build/release`, `build/debug`, or `/usr/local/bin/echotrace`). |
 | `ECHOTRACE_DATA_DIR` | `web/backend/data` | SQLite database storage directory. |

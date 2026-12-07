@@ -1,0 +1,18 @@
+services:
+  - type: web
+    name: echotrace
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: ECHOTRACE_MAX_CONCURRENT
+        value: "1"
+      - key: ECHOTRACE_ANALYSIS_TIMEOUT_MS
+        value: "60000"
+      - key: ECHOTRACE_RETENTION_DAYS
+        value: "7"
+      - key: ECHOTRACE_UPLOAD_EXPIRY_MINUTES
+        value: "30"

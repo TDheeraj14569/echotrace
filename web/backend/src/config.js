@@ -69,8 +69,21 @@ function isLoopbackHost(host) {
   return norm === '127.0.0.1' || norm === '::1' || norm === 'localhost' || norm === '::ffff:127.0.0.1';
 }
 
+function isManagedCloudRuntime(env = process.env) {
+  return (
+    String(env.RENDER || '').trim().toLowerCase() === 'true' ||
+    Boolean(env.RENDER_SERVICE_ID) ||
+    Boolean(env.RAILWAY_ENVIRONMENT) ||
+    Boolean(env.FLY_APP_NAME) ||
+    Boolean(env.K_SERVICE)
+  );
+}
+
 function validateSecurityPosture(config) {
   if (!isLoopbackHost(config.host) && !config.apiKey && !config.allowUnauthenticatedBind) {
+    if (config.managedPublicRuntime) {
+      return;
+    }
     throw new Error(
       `Refusing to bind unauthenticated EchoTrace server to non-loopback host '${config.host}'. ` +
       'Set ECHOTRACE_API_KEY, bind HOST=127.0.0.1, or explicitly set ECHOTRACE_ALLOW_UNAUTHENTICATED_BIND=true.'
@@ -78,7 +91,14 @@ function validateSecurityPosture(config) {
   }
 }
 
-function parseCorsOrigins(raw) {
+function parseCorsOrigins(raw, env = process.env) {
+  const extras = [];
+  if (env.RENDER_EXTERNAL_URL) {
+    extras.push(String(env.RENDER_EXTERNAL_URL).trim().replace(/\/+$/, ''));
+  } else if (env.RENDER_EXTERNAL_HOSTNAME) {
+    extras.push(`https://${String(env.RENDER_EXTERNAL_HOSTNAME).trim()}`);
+  }
+
   if (!raw || typeof raw !== 'string') {
     return [
       'http://localhost:5173',
@@ -87,12 +107,18 @@ function parseCorsOrigins(raw) {
       'http://127.0.0.1:4173',
       'http://localhost:3001',
       'http://127.0.0.1:3001',
+      ...extras.filter(Boolean),
     ];
   }
-  return raw
-    .split(',')
-    .map((s) => s.trim())
-    .filter(Boolean);
+  return Array.from(
+    new Set([
+      ...raw
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean),
+      ...extras.filter(Boolean),
+    ])
+  );
 }
 
 function createConfig(overrides = {}) {
@@ -100,21 +126,29 @@ function createConfig(overrides = {}) {
   const dataDir = overrides.dataDir || process.env.ECHOTRACE_DATA_DIR || path.join(BACKEND_ROOT, 'data');
   const uploadDir = overrides.uploadDir || process.env.ECHOTRACE_UPLOAD_DIR || path.join(BACKEND_ROOT, 'uploads');
   const dbPath = overrides.dbPath || process.env.ECHOTRACE_DB_PATH || path.join(dataDir, 'echotrace.sqlite');
+  const managedCloud = overrides.managedPublicRuntime !== undefined
+    ? Boolean(overrides.managedPublicRuntime)
+    : isManagedCloudRuntime(process.env);
 
   const defaultStatic = path.resolve(repoRoot, 'web', 'frontend', 'dist');
   const staticDir = overrides.staticDir !== undefined
     ? overrides.staticDir
     : (process.env.ECHOTRACE_STATIC_DIR || defaultStatic);
 
+  const rawTrustProxy = overrides.trustProxy !== undefined
+    ? overrides.trustProxy
+    : process.env.ECHOTRACE_TRUST_PROXY;
+
   return {
     port: parsePositiveInt(overrides.port ?? process.env.PORT, 3001, 'PORT'),
     host: overrides.host || process.env.HOST || '127.0.0.1',
+    managedPublicRuntime: managedCloud,
     allowUnauthenticatedBind: overrides.allowUnauthenticatedBind !== undefined
       ? parseBoolean(overrides.allowUnauthenticatedBind, false)
       : parseBoolean(process.env.ECHOTRACE_ALLOW_UNAUTHENTICATED_BIND, false),
-    trustProxy: overrides.trustProxy !== undefined
-      ? parseTrustProxy(overrides.trustProxy)
-      : parseTrustProxy(process.env.ECHOTRACE_TRUST_PROXY),
+    trustProxy: (rawTrustProxy === undefined || rawTrustProxy === null || rawTrustProxy === '')
+      ? (managedCloud ? 1 : false)
+      : parseTrustProxy(rawTrustProxy),
     repoRoot,
     dataDir,
     uploadDir,
@@ -143,7 +177,7 @@ function createConfig(overrides = {}) {
     ),
     maxConcurrentAnalyses: parsePositiveInt(
       overrides.maxConcurrentAnalyses ?? process.env.ECHOTRACE_MAX_CONCURRENT,
-      2,
+      managedCloud ? 1 : 2,
       'ECHOTRACE_MAX_CONCURRENT'
     ),
     maxQueuedJobs: parsePositiveInt(
@@ -199,5 +233,6 @@ module.exports = {
   createConfig,
   resolveDefaultBinary,
   isLoopbackHost,
+  isManagedCloudRuntime,
   validateSecurityPosture,
 };

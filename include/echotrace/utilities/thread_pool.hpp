@@ -115,14 +115,14 @@ private:
     bool stop_ = false;
 };
 
-/// Resolve effective thread count (0 -> hardware_concurrency, clamped to >= 1 and <= max_workers).
+/// Resolve effective thread count (0 -> hardware_concurrency, clamped to >= 1 and <= cap).
 inline std::size_t resolve_worker_count(std::size_t requested, std::size_t cap = 64)
 {
     std::size_t workers = requested;
     if (workers == 0)
     {
         const auto hw = std::thread::hardware_concurrency();
-        workers = (hw == 0) ? 1 : hw;
+        workers = (hw == 0) ? 1 : std::min<std::size_t>(hw, 16);
     }
     if (workers > cap)
     {

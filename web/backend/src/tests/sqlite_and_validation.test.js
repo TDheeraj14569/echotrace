@@ -240,10 +240,14 @@ test('Validation sanitizes paths, disambiguates duplicates, and rejects bad conf
     fs.rmSync(dir2, { recursive: true, force: true });
   }
 
-  // Non-loopback host binding guard
+  // Non-loopback host binding guard + managed cloud PaaS detection
   const { createConfig, validateSecurityPosture } = require('../config');
   assert.doesNotThrow(() => validateSecurityPosture(createConfig({ host: '127.0.0.1' })));
-  assert.throws(() => validateSecurityPosture(createConfig({ host: '0.0.0.0' })), /Refusing to bind unauthenticated/);
-  assert.doesNotThrow(() => validateSecurityPosture(createConfig({ host: '0.0.0.0', apiKey: 'ci-key' })));
-  assert.doesNotThrow(() => validateSecurityPosture(createConfig({ host: '0.0.0.0', allowUnauthenticatedBind: true })));
+  assert.throws(() => validateSecurityPosture(createConfig({ host: '0.0.0.0', managedPublicRuntime: false })), /Refusing to bind unauthenticated/);
+  assert.doesNotThrow(() => validateSecurityPosture(createConfig({ host: '0.0.0.0', managedPublicRuntime: false, apiKey: 'ci-key' })));
+  assert.doesNotThrow(() => validateSecurityPosture(createConfig({ host: '0.0.0.0', managedPublicRuntime: false, allowUnauthenticatedBind: true })));
+  const renderCfg = createConfig({ host: '0.0.0.0', managedPublicRuntime: true });
+  assert.doesNotThrow(() => validateSecurityPosture(renderCfg));
+  assert.equal(renderCfg.trustProxy, 1);
+  assert.equal(renderCfg.maxConcurrentAnalyses, 1);
 });

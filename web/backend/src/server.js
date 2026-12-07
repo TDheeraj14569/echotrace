@@ -10,6 +10,12 @@ function startServer() {
     return null;
   }
   const { app, config, engine, close } = runtime;
+  if (config.managedPublicRuntime && !config.apiKey && !config.allowUnauthenticatedBind) {
+    console.warn(
+      'Notice: Running EchoTrace on a managed cloud runtime without ECHOTRACE_API_KEY; ' +
+      'public workbench endpoints are open (set ECHOTRACE_API_KEY in service environment to lock access).'
+    );
+  }
   const server = app.listen(config.port, config.host, async () => {
     const info = await engine.verifyBinary();
     console.log(

@@ -636,11 +636,33 @@ test('On-demand /compare works for topN-omitted pairs and upload security guards
       await appFull.close();
     }
 
-    // 3. Non-loopback host rejected without API key
+    // 3. Non-loopback host rejected without API key, unless managed cloud PaaS runtime
     assert.throws(
-      () => createApp({ host: '0.0.0.0', dataDir: dirs.dataDir, uploadDir: dirs.uploadDir, dbPath: dirs.dbPath }),
+      () => createApp({ host: '0.0.0.0', managedPublicRuntime: false, dataDir: dirs.dataDir, uploadDir: dirs.uploadDir, dbPath: dirs.dbPath }),
       /Refusing to bind unauthenticated/
     );
+
+    const cloudApp = createApp({
+      host: '0.0.0.0',
+      managedPublicRuntime: true,
+      dataDir: path.join(dirs.base, 'data_cloud'),
+      uploadDir: path.join(dirs.base, 'up_cloud'),
+      dbPath: path.join(dirs.base, 'data_cloud', 'db.sqlite'),
+      rateLimitMax: 25,
+    });
+    try {
+      assert.equal(cloudApp.app.get('trust proxy'), 1);
+      const proxiedRes = await request(cloudApp.app)
+        .post('/api/upload')
+        .set('Origin', 'https://echotrace.onrender.com')
+        .set('X-Forwarded-Host', 'echotrace.onrender.com')
+        .set('X-Forwarded-For', '203.0.113.42');
+      // Passes CORS & proxy rate-limiter (fails only on missing files -> 400 NO_FILES)
+      assert.equal(proxiedRes.status, 400);
+      assert.equal(proxiedRes.body.code, 'NO_FILES');
+    } finally {
+      await cloudApp.close();
+    }
   } finally {
     await instance.close();
     fs.rmSync(dirs.base, { recursive: true, force: true });
