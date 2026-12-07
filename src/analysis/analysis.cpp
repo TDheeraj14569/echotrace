@@ -332,8 +332,9 @@ AnalysisResult analyze(std::vector<ParsedSource> sources,
         {
             return false;
         }
+        const double containment_floor = std::max(options.threshold, 60.0);
         return (m.similarity + 1e-9 >= options.threshold) ||
-               (m.max_containment + 1e-9 >= options.threshold);
+               (m.max_containment + 1e-9 >= containment_floor);
     };
 
     const std::size_t bucket_keep_cap = (options.max_kept_matches > 0)
@@ -569,17 +570,27 @@ AnalysisResult analyze(std::vector<ParsedSource> sources,
     const auto t_graph0 = Clock::now();
     std::vector<graph::EdgeInput> edge_inputs;
     edge_inputs.reserve(kept.size());
+    const double graph_containment_floor = (options.threshold > 0.0)
+        ? std::max(options.threshold, 60.0)
+        : 0.0;
     for (std::size_t idx = 0; idx < kept.size(); ++idx)
     {
         const auto& m = kept[idx];
         if (m.evidence_status != EvidenceStatus::Sufficient) continue;
         if (m.similarity <= 0.0 && m.max_containment <= 0.0) continue;
-        if (m.similarity + 1e-9 < options.threshold && m.max_containment + 1e-9 < options.threshold) continue;
+        if (m.similarity + 1e-9 < options.threshold && m.max_containment + 1e-9 < graph_containment_floor)
+        {
+            continue;
+        }
 
         const bool has_reconstructed = (idx < report_count);
         const CloneType edge_clone_type = has_reconstructed
             ? m.clone_type
-            : ((m.similarity >= 80.0 || m.ast_similarity >= 85.0) ? CloneType::Type2 : CloneType::Type3);
+            : ((m.similarity >= 80.0 || m.ast_similarity >= 85.0)
+                   ? CloneType::Type2
+                   : ((m.similarity >= 25.0 || m.max_containment >= 60.0)
+                          ? CloneType::Type3
+                          : CloneType::None));
         edge_inputs.push_back(graph::EdgeInput{
             m.lhs,
             m.rhs,

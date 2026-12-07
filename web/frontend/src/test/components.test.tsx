@@ -921,7 +921,8 @@ describe('EchoTrace Frontend Components', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     const onOpenJob = vi.fn();
-    render(<HistoryPage onOpenJob={onOpenJob} />);
+    const onJobDeleted = vi.fn();
+    render(<HistoryPage onOpenJob={onOpenJob} onJobDeleted={onJobDeleted} />);
     expect(await screen.findByText('Page1 Uploaded')).toBeInTheDocument();
 
     // Start uploaded pending job right from History
@@ -933,6 +934,7 @@ describe('EchoTrace Frontend Components', () => {
     expect(await screen.findByText('Page2 Lone Job')).toBeInTheDocument();
 
     fireEvent.click(screen.getByLabelText('Delete job Page2 Lone Job'));
+    await waitFor(() => expect(onJobDeleted).toHaveBeenCalledWith('id-21'));
     // First refresh triggers slow request (#3), immediately trigger manual Refresh (#4) to test stale response rejection
     await waitFor(() => expect(requestedUrls.some((u) => u.includes('offset=0')) && callNum >= 3).toBe(true));
     fireEvent.click(screen.getByRole('button', { name: /Refresh/i }));

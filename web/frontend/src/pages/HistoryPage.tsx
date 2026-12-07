@@ -15,11 +15,12 @@ import {
 
 interface HistoryPageProps {
   onOpenJob: (jobId: string) => void;
+  onJobDeleted?: (jobId: string) => void;
 }
 
 const HISTORY_PAGE_SIZE = 20;
 
-export function HistoryPage({ onOpenJob }: HistoryPageProps) {
+export function HistoryPage({ onOpenJob, onJobDeleted }: HistoryPageProps) {
   const [items, setItems] = useState<HistoryJobItem[]>([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(0);
@@ -83,6 +84,7 @@ export function HistoryPage({ onOpenJob }: HistoryPageProps) {
     setError(null);
     try {
       await deleteResult(jobId);
+      onJobDeleted?.(jobId);
       const nextTotal = Math.max(0, total - 1);
       const maxValidPage = Math.max(0, Math.ceil(nextTotal / HISTORY_PAGE_SIZE) - 1);
       if (page > maxValidPage) {

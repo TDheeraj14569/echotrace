@@ -203,9 +203,12 @@ export function ResultsPage({ jobId, theme = 'dark', onOpenHistory, onDeleted }:
     return (
       <div className="panel">
         <div className="alert alert-error">{error}</div>
-        <div style={{ marginTop: '12px' }}>
-          <button type="button" className="btn" onClick={onOpenHistory}>
+        <div style={{ marginTop: '12px', display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+          <button type="button" className="btn btn-primary" onClick={onOpenHistory}>
             Return to History
+          </button>
+          <button type="button" className="btn" onClick={onDeleted}>
+            Start New Analysis
           </button>
         </div>
       </div>

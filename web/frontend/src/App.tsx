@@ -111,7 +111,16 @@ export function App() {
               }}
             />
           )}
-          {route === 'history' && <HistoryPage onOpenJob={handleOpenJob} />}
+          {route === 'history' && (
+            <HistoryPage
+              onOpenJob={handleOpenJob}
+              onJobDeleted={(deletedId) => {
+                if (activeJobId === deletedId) {
+                  setActiveJobId(null);
+                }
+              }}
+            />
+          )}
           {route === 'benchmark' && <BenchmarkPage />}
         </AppErrorBoundary>
       </main>

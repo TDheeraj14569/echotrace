@@ -610,5 +610,16 @@ TEST(HybridZeroWeightAstReconstructionGraphBeforeTopNAndContainment)
             ASSERT_EQ(static_cast<int>(m.clone_type), static_cast<int>(CloneType::None));
         }
         ASSERT_EQ(res.function_matches.size(), static_cast<std::size_t>(0));
+
+        // Same unrelated files at threshold = 25% must produce 0 qualifying matches and 0 graph edges
+        opts.threshold = 25.0;
+        std::vector<ParsedSource> srcs_thresh;
+        srcs_thresh.push_back(parse_source(bubble, Language::Cpp, "bubble.cpp"));
+        srcs_thresh.push_back(parse_source(bsearch, Language::Cpp, "bsearch.cpp"));
+        srcs_thresh.push_back(parse_source(palin, Language::Cpp, "palin.cpp"));
+        srcs_thresh.push_back(parse_source(tiny_sum, Language::Cpp, "sum.cpp"));
+        auto res25 = analyze(std::move(srcs_thresh), opts);
+        ASSERT_EQ(res25.matches.size(), static_cast<std::size_t>(0));
+        ASSERT_EQ(res25.graph.edges.size(), static_cast<std::size_t>(0));
     }
 }
